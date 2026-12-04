@@ -55,3 +55,17 @@ Do not store message plaintext or a hand-rolled nonce/key format in this envelop
 ## Rollout rule
 
 Keep E2EE behind an explicit, fail-closed feature gate until all acceptance gates pass. If a recipient has no valid key bundle/session, do not silently send plaintext as a fallback. Communicate the incompatibility clearly and preserve the unsent message securely.
+
+## Implementation map from current source (audit commit)
+
+Before changing the live pipeline, the current main-branch code paths have been located:
+
+- **Outgoing message body and reply snippet:** `MainActivity.kt`, `sendChatMessage()` (around line 5606). It currently writes `text` and optional `replyToText` to the message document. Firestore's offline persistence queues that same map, so encryption must happen **before** this write.
+- **Chat list preview:** the same function updates chat `lastMessage` with the body for text messages. This must become a generic encrypted-message preview (e.g. "Encrypted message") and must not expose the body.
+- **Incoming rendering:** message listener around line 3463 maps Firestore `text` directly to UI `MessageItem.text`. The decrypt/session operation must be asynchronous and per-message, while receipt updates and ordering remain independent of plaintext.
+- **Client-side search:** message search around lines 2183 and 2233 searches Firestore `text` and `replyToText`. Server-side plaintext search cannot continue for E2EE; a local decrypted index must be designed with encrypted-at-rest storage, privacy and offline behavior, or search must be explicitly unavailable for encrypted chats.
+- **Push delivery:** after message document creation, `KhahishPushClient.notifyMessage(chatId, messageId)` is invoked. Push must carry only a generic notification and opaque IDs; never body text or reply excerpts.
+- **Firestore rules:** `firestore.rules`, `/chats/{chatId}/messages/{messageId}` currently requires `text` and `imageUrl` string fields. The encrypted schema needs a reviewed, strict allowlist and validation for version/protocol/ciphertext; do not loosen rules with an unrestricted map.
+- **Existing compatibility:** message model, receipts, disappearing messages, message edits/forwards, backup/restore and media paths are not covered by this text-only audit. Each must be explicitly audited and tested before a rollout. The current schema includes historical plaintext, so legacy and encrypted messages need distinct, unambiguous types.
+
+This audit is preparatory—not encryption. The next code change must be made only after a protocol library and licensing/distribution choice are confirmed. The official Signal library is a technically credible candidate but upstream explicitly says third-party use is unsupported and its AGPLv3 license has distribution obligations; this needs a deliberate project decision, not a silent dependency.
