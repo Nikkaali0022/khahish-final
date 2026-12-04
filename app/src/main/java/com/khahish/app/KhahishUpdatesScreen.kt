@@ -65,6 +65,7 @@ import coil.compose.AsyncImage
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 private data class KhahishStory(
     val id: String,
@@ -232,6 +233,51 @@ fun KhahishUpdatesScreen(
         }.addOnFailureListener { audienceAdding = false; Toast.makeText(context, "Username lookup failed: ${it.message}", Toast.LENGTH_LONG).show() }
     }
 
+    fun queueOfflineStory(text: String, mediaType: String, sourceUri: Uri? = null, sourceFile: File? = null, linkUrl: String = storyLinkUrl) {
+        val storyId = "kh_story_" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val normalizedLink = normalizeKhahishStoryLink(linkUrl).orEmpty()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                var savedPath = ""
+                if (sourceUri != null || sourceFile != null) {
+                    val directory = File(context.filesDir, "khahish-outbox").apply {
+                        if (!exists() && !mkdirs()) error("Could not create local Story queue")
+                    }
+                    val extension = sourceFile?.extension?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) }
+                        ?: sourceUri?.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) }
+                        ?: "media"
+                    val destination = File(directory, "$storyId.$extension")
+                    if (sourceFile != null) sourceFile.inputStream().use { input -> destination.outputStream().use { input.copyTo(it) } }
+                    else context.contentResolver.openInputStream(sourceUri!!)?.use { input -> destination.outputStream().use { input.copyTo(it) } }
+                        ?: error("Selected Story media is no longer available")
+                    savedPath = destination.absolutePath
+                }
+                KhahishDurableOutbox.enqueue(context, KhahishOutboxItem(
+                    id = storyId,
+                    chatId = "",
+                    senderUid = currentUid,
+                    localFilePath = savedPath,
+                    mediaType = mediaType,
+                    caption = text.trim(),
+                    createdAt = System.currentTimeMillis(),
+                    outboxType = "story",
+                    storyAudience = storyAudience,
+                    storyAllowedUidsJson = org.json.JSONArray(onlyShareSelected.toList()).toString(),
+                    storyOwnerName = currentName,
+                    storyText = text.trim(),
+                    storyLinkUrl = normalizedLink
+                ))
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, "Story queued safely. It will publish when internet returns.", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, "Could not queue Story: ${error.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     fun publishStory(text: String, mediaUrl: String = "", mediaType: String = "text", linkUrl: String = storyLinkUrl) {
         val now = System.currentTimeMillis()
         val data = hashMapOf<String, Any>(
@@ -250,6 +296,10 @@ fun KhahishUpdatesScreen(
             return
         }
         if (normalizedLink.isNotBlank()) data["linkUrl"] = normalizedLink
+        if (!isKhahishNetworkAvailable(context)) {
+            queueOfflineStory(text, mediaType, linkUrl = linkUrl)
+            return
+        }
 
         fun saveForAudience(uids: List<String>) {
             val allowed = uids.filter { it.isNotBlank() && it != currentUid }.distinct().take(500)
@@ -315,6 +365,11 @@ fun KhahishUpdatesScreen(
     fun uploadStory(uri: Uri, type: String, caption: String = storyCaption) {
         if (normalizeKhahishStoryLink(storyLinkUrl) == null) {
             Toast.makeText(context, "Please enter a valid website link.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!isKhahishNetworkAvailable(context)) {
+            queueOfflineStory(caption, type, sourceUri = uri, linkUrl = storyLinkUrl)
+            storyCaption = ""; storyLinkUrl = ""; pendingMediaUri = null; showMediaEditor = false
             return
         }
         uploading = true
@@ -401,6 +456,11 @@ fun KhahishUpdatesScreen(
         val file = voicePreviewFile ?: return
         if (normalizeKhahishStoryLink(storyLinkUrl) == null) {
             Toast.makeText(context, "Please enter a valid website link.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!isKhahishNetworkAvailable(context)) {
+            queueOfflineStory(storyCaption, "voice", sourceFile = file, linkUrl = storyLinkUrl)
+            storyCaption = ""; storyLinkUrl = ""; showVoiceEditor = false; voicePreviewFile = null
             return
         }
         uploading = true

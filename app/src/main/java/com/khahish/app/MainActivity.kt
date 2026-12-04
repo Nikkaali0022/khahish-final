@@ -115,6 +115,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 private const val CLOUDINARY_CLOUD_NAME = "koctiaes"
@@ -1979,7 +1980,21 @@ fun ChatList(
     var unreadCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
-    var profilePhotos by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // Persist last-known peer profile fields; blank cache snapshots must not flash defaults.
+    val chatProfileCache = remember(currentUid) {
+        context.getSharedPreferences("khahish_chat_profile_cache_$currentUid", Context.MODE_PRIVATE)
+    }
+    fun cachedProfileValues(prefix: String): Map<String, String> =
+        chatProfileCache.all.entries
+            .filter { it.key.startsWith(prefix) && it.value is String }
+            .mapNotNull { entry ->
+                val uid = entry.key.removePrefix(prefix)
+                val value = (entry.value as? String)?.trim().orEmpty()
+                if (uid.isNotBlank() && value.isNotBlank()) uid to value else null
+            }.toMap()
+
+    var profileNames by remember(currentUid) { mutableStateOf(cachedProfileValues("name_")) }
+    var profilePhotos by remember(currentUid) { mutableStateOf(cachedProfileValues("photo_")) }
     var contactNicknames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var expandedProfileMenu by remember { mutableStateOf("") }
     var selectedPictureUrl by remember { mutableStateOf("") }
@@ -2011,7 +2026,10 @@ fun ChatList(
                         val isGroup = doc.getBoolean("isGroup") == true
                         val peerUid = memberUids.firstOrNull { it != currentUid }.orEmpty()
                         val names = doc.get("memberNames") as? Map<*, *>
-                        val peerName = names?.get(peerUid) as? String ?: "Khahish User"
+                        val storedPeerName = (names?.get(peerUid) as? String)?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                        val peerName = profileNames[peerUid]?.takeIf { it.isNotBlank() }
+                            ?: storedPeerName ?: "Khahish User"
                         val displayName = if (isGroup) doc.getString("groupName")
                             ?.takeIf { it.isNotBlank() } ?: "Group chat" else peerName
                         Chat(
@@ -2087,10 +2105,29 @@ fun ChatList(
     }
 
     DisposableEffect(chats.map { it.peerUid }.distinct().joinToString("|")) {
-        val registrations = chats.map { it.peerUid }.distinct().map { peerUid ->
+        val peerUids = chats.filterNot { it.isGroup }
+            .map { it.peerUid }.filter { it.isNotBlank() }.distinct()
+        val registrations = peerUids.map { peerUid ->
             db.collection("publicProfiles").document(peerUid).addSnapshotListener { snap, _ ->
-                val photo = snap?.getString("photoUrl").orEmpty()
-                profilePhotos = profilePhotos.toMutableMap().apply { if (photo.isBlank()) remove(peerUid) else put(peerUid, photo) }
+                // A partial/offline cache snapshot should never replace valid UI data.
+                val resolvedName = snap?.getString("name")?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: snap?.getString("displayName")?.trim()?.takeIf { it.isNotBlank() }
+                if (resolvedName != null) {
+                    profileNames = profileNames.toMutableMap().apply { put(peerUid, resolvedName) }
+                    chatProfileCache.edit().putString("name_$peerUid", resolvedName).apply()
+                    chats = chats.map { chat ->
+                        if (!chat.isGroup && chat.peerUid == peerUid &&
+                            contactNicknames[peerUid].isNullOrBlank()) {
+                            chat.copy(name = resolvedName, initials = resolvedName.firstOrNull()?.uppercase() ?: "K")
+                        } else chat
+                    }
+                }
+                val photo = snap?.getString("photoUrl")?.trim().orEmpty()
+                if (photo.isNotBlank()) {
+                    profilePhotos = profilePhotos.toMutableMap().apply { put(peerUid, photo) }
+                    chatProfileCache.edit().putString("photo_$peerUid", photo).apply()
+                }
             }
         }
         onDispose { registrations.forEach { it.remove() } }
@@ -2873,6 +2910,21 @@ fun ConversationScreen(
     val db = remember { FirebaseFirestore.getInstance() }
     val auth = remember { FirebaseAuth.getInstance() }
     val currentUserId = auth.currentUser?.uid ?: return
+    var pendingSaveRequest by remember { mutableStateOf<Triple<Uri, String, String>?>(null) }
+    fun saveAttachmentNow(uri: Uri, mediaType: String, fileName: String) {
+        KhahishMediaSaver.save(context, uri, mediaType, fileName) { result ->
+            result.onSuccess { showToast(context, "Saved to device") }
+                .onFailure { showToast(context, "Could not save attachment: " + it.message) }
+        }
+    }
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val request = pendingSaveRequest
+        pendingSaveRequest = null
+        if (granted && request != null) saveAttachmentNow(request.first, request.second, request.third)
+        else if (!granted) showToast(context, "Storage permission is needed to save media on Android 9 and older.")
+    }
     val readReceiptsEnabled = remember {
         context.getSharedPreferences("khahish_privacy_settings", Context.MODE_PRIVATE)
             .getBoolean("read_receipts", true)
@@ -3006,37 +3058,19 @@ fun ConversationScreen(
     }
 
     fun performChatMediaUpload(pendingMessage: MessageItem) {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            KhahishOutboxDatabase.get(context).outbox().setStatus(pendingMessage.id, "queued")
+            KhahishDurableOutbox.schedule(context)
+        }
         pendingMediaMessages = pendingMediaMessages.map { item ->
             if (item.id == pendingMessage.id) item.copy(uploadProgress = 0, uploadFailed = false) else item
         }
-        uploadToCloudinary(
-            context, Uri.parse(pendingMessage.uploadUri),
-            when (pendingMessage.mediaType) { "image" -> "image"; "document" -> "raw"; else -> "video" },
-            onSuccess = { url ->
-                sendChatMessage(chatRef, currentUserId, pendingMessage.text, url, pendingMessage.mediaType, context) {
-                    if (pendingMessage.deleteLocalFileAfterUpload) runCatching {
-                        File(Uri.parse(pendingMessage.uploadUri).path.orEmpty()).delete()
-                    }
-                    pendingMediaMessages = pendingMediaMessages.filterNot { it.id == pendingMessage.id }
-                }
-            },
-            onError = {
-                pendingMediaMessages = pendingMediaMessages.map { item ->
-                    if (item.id == pendingMessage.id) item.copy(uploadFailed = true) else item
-                }
-                showToast(context, it)
-            },
-            onProgress = { percent ->
-                pendingMediaMessages = pendingMediaMessages.map { item ->
-                    if (item.id == pendingMessage.id) item.copy(uploadProgress = percent) else item
-                }
-            }
-        )
     }
 
     fun queueChatMedia(uri: Uri, mediaType: String, caption: String = "") {
+        val queueId = "kh_offline_" + java.util.UUID.randomUUID().toString().replace("-", "")
         val pending = MessageItem(
-            id = "local_upload_" + java.util.UUID.randomUUID(),
+            id = queueId,
             senderId = currentUserId, text = caption, mediaType = mediaType,
             timestamp = System.currentTimeMillis(), uploadProgress = 0,
             localPreviewUri = uri.toString(), uploadUri = uri.toString()
@@ -3047,7 +3081,50 @@ fun ConversationScreen(
             val lastIndex = displayedMessages.lastIndex
             if (lastIndex >= 0) messageListState.animateScrollToItem(lastIndex)
         }
-        performChatMediaUpload(pending)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                val directory = File(context.filesDir, "khahish-outbox").apply { if (!exists() && !mkdirs()) error("Could not create local media queue") }
+                val suffix = uri.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
+                val localFile = File(directory, "$queueId.$suffix")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    localFile.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("Selected attachment is no longer accessible")
+                val localUri = Uri.fromFile(localFile).toString()
+                pendingMediaMessages = pendingMediaMessages.map { if (it.id == queueId) it.copy(uploadUri = localUri, localPreviewUri = localUri) else it }
+                KhahishDurableOutbox.enqueue(context, KhahishOutboxItem(
+                    id = queueId,
+                    chatId = chatRef.id,
+                    senderUid = currentUserId,
+                    localFilePath = localFile.absolutePath,
+                    mediaType = mediaType,
+                    caption = caption,
+                    createdAt = pending.timestamp
+                ))
+            } catch (error: Exception) {
+                pendingMediaMessages = pendingMediaMessages.filterNot { it.id == queueId }
+                showToast(context, "Could not save attachment to the offline queue: ${error.message}")
+            }
+        }
+    }
+
+    LaunchedEffect(chat.id, currentUserId) {
+        while (true) {
+            val savedItems = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                KhahishOutboxDatabase.get(context).outbox().all()
+            }
+            pendingMediaMessages = savedItems.filter { it.chatId == chat.id && it.senderUid == currentUserId }
+                .map { item ->
+                    val localUri = Uri.fromFile(File(item.localFilePath)).toString()
+                    MessageItem(
+                        id = item.id, senderId = item.senderUid, text = item.caption,
+                        mediaType = item.mediaType, timestamp = item.createdAt,
+                        uploadProgress = if (item.status == "uploading") 45 else 0,
+                        localPreviewUri = localUri, uploadUri = localUri,
+                        uploadFailed = item.status.startsWith("failed")
+                    )
+                }
+            delay(1500L)
+        }
     }
 
 
@@ -3576,6 +3653,33 @@ fun ConversationScreen(
                                 selectedMoreExpanded = false
                                 selectedOne?.text?.takeIf { it.isNotBlank() }?.let {
                                     openSharedUrl(context, "https://translate.google.com/?sl=auto&text=" + Uri.encode(it))
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Save to Device") },
+                            leadingIcon = { Icon(Icons.Default.Download, null) },
+                            enabled = selectedMessageIds.size == 1 && selectedOne != null &&
+                                selectedOne.mediaType != "text" && selectedOne.mediaType != "location" &&
+                                selectedOne.mediaType != "contact" &&
+                                (selectedOne.imageUrl.isNotBlank() || selectedOne.localPreviewUri.isNotBlank()),
+                            onClick = {
+                                selectedMoreExpanded = false
+                                selectedOne?.let { item ->
+                                    val sourceValue = item.localPreviewUri.takeIf { it.isNotBlank() && item.uploadProgress >= 0 } ?: item.imageUrl
+                                    if (sourceValue.isBlank()) showToast(context, "This attachment is not available to save.")
+                                    else {
+                                        val ext = when (item.mediaType) { "image" -> "jpg"; "video" -> "mp4"; "audio" -> "m4a"; "document" -> "file"; else -> "bin" }
+                                        val sourceUri = Uri.parse(sourceValue)
+                                        val fileName = "Khahish_" + item.id.takeLast(12) + "." + ext
+                                        if (Build.VERSION.SDK_INT <= 28 &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            pendingSaveRequest = Triple(sourceUri, item.mediaType, fileName)
+                                            legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                        } else saveAttachmentNow(sourceUri, item.mediaType, fileName)
+                                    }
+                                    selectedMessageIds = emptySet()
                                 }
                             }
                         )
@@ -5475,7 +5579,7 @@ private fun MediaOpenRow(
     }
 }
 
-private fun isKhahishNetworkAvailable(context: Context): Boolean {
+internal fun isKhahishNetworkAvailable(context: Context): Boolean {
     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         ?: return false
     val network = connectivity.activeNetwork ?: return false
