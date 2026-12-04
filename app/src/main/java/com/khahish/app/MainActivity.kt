@@ -1980,7 +1980,21 @@ fun ChatList(
     var unreadCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
-    var profilePhotos by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // Persist last-known peer profile fields; blank cache snapshots must not flash defaults.
+    val chatProfileCache = remember(currentUid) {
+        context.getSharedPreferences("khahish_chat_profile_cache_$currentUid", Context.MODE_PRIVATE)
+    }
+    fun cachedProfileValues(prefix: String): Map<String, String> =
+        chatProfileCache.all.entries
+            .filter { it.key.startsWith(prefix) && it.value is String }
+            .mapNotNull { entry ->
+                val uid = entry.key.removePrefix(prefix)
+                val value = (entry.value as? String)?.trim().orEmpty()
+                if (uid.isNotBlank() && value.isNotBlank()) uid to value else null
+            }.toMap()
+
+    var profileNames by remember(currentUid) { mutableStateOf(cachedProfileValues("name_")) }
+    var profilePhotos by remember(currentUid) { mutableStateOf(cachedProfileValues("photo_")) }
     var contactNicknames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var expandedProfileMenu by remember { mutableStateOf("") }
     var selectedPictureUrl by remember { mutableStateOf("") }
@@ -2012,7 +2026,10 @@ fun ChatList(
                         val isGroup = doc.getBoolean("isGroup") == true
                         val peerUid = memberUids.firstOrNull { it != currentUid }.orEmpty()
                         val names = doc.get("memberNames") as? Map<*, *>
-                        val peerName = names?.get(peerUid) as? String ?: "Khahish User"
+                        val storedPeerName = (names?.get(peerUid) as? String)?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                        val peerName = profileNames[peerUid]?.takeIf { it.isNotBlank() }
+                            ?: storedPeerName ?: "Khahish User"
                         val displayName = if (isGroup) doc.getString("groupName")
                             ?.takeIf { it.isNotBlank() } ?: "Group chat" else peerName
                         Chat(
@@ -2088,10 +2105,29 @@ fun ChatList(
     }
 
     DisposableEffect(chats.map { it.peerUid }.distinct().joinToString("|")) {
-        val registrations = chats.map { it.peerUid }.distinct().map { peerUid ->
+        val peerUids = chats.filterNot { it.isGroup }
+            .map { it.peerUid }.filter { it.isNotBlank() }.distinct()
+        val registrations = peerUids.map { peerUid ->
             db.collection("publicProfiles").document(peerUid).addSnapshotListener { snap, _ ->
-                val photo = snap?.getString("photoUrl").orEmpty()
-                profilePhotos = profilePhotos.toMutableMap().apply { if (photo.isBlank()) remove(peerUid) else put(peerUid, photo) }
+                // A partial/offline cache snapshot should never replace valid UI data.
+                val resolvedName = snap?.getString("name")?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: snap?.getString("displayName")?.trim()?.takeIf { it.isNotBlank() }
+                if (resolvedName != null) {
+                    profileNames = profileNames.toMutableMap().apply { put(peerUid, resolvedName) }
+                    chatProfileCache.edit().putString("name_$peerUid", resolvedName).apply()
+                    chats = chats.map { chat ->
+                        if (!chat.isGroup && chat.peerUid == peerUid &&
+                            contactNicknames[peerUid].isNullOrBlank()) {
+                            chat.copy(name = resolvedName, initials = resolvedName.firstOrNull()?.uppercase() ?: "K")
+                        } else chat
+                    }
+                }
+                val photo = snap?.getString("photoUrl")?.trim().orEmpty()
+                if (photo.isNotBlank()) {
+                    profilePhotos = profilePhotos.toMutableMap().apply { put(peerUid, photo) }
+                    chatProfileCache.edit().putString("photo_$peerUid", photo).apply()
+                }
             }
         }
         onDispose { registrations.forEach { it.remove() } }
