@@ -69,3 +69,16 @@ Before changing the live pipeline, the current main-branch code paths have been 
 - **Existing compatibility:** message model, receipts, disappearing messages, message edits/forwards, backup/restore and media paths are not covered by this text-only audit. Each must be explicitly audited and tested before a rollout. The current schema includes historical plaintext, so legacy and encrypted messages need distinct, unambiguous types.
 
 This audit is preparatory—not encryption. The next code change must be made only after a protocol library and licensing/distribution choice are confirmed. The official Signal library is a technically credible candidate but upstream explicitly says third-party use is unsupported and its AGPLv3 license has distribution obligations; this needs a deliberate project decision, not a silent dependency.
+
+
+## Additional send-path audit (current main)
+
+A focused read of the live `sendChatMessage()` implementation confirms the risk is broader than a Firestore field rename:
+
+- The text/reply snippet is put in the Firestore map **before** `.add(data)`; Firestore's local persistence therefore queues plaintext on-device and then syncs it. Encryption must run before constructing this map, not in a later listener or server function.
+- The function immediately calls `completeOnce()` after the write is queued. An asynchronous protocol/session operation must be integrated with the existing pending-message UI carefully; do not mark a message as queued/sent until a valid ciphertext envelope is durably stored.
+- On successful message creation, the chat document is updated with `lastMessage`; for text it currently uses the raw body. E2EE must use a constant/generic preview and keep plaintext out of the chat-list document.
+- The current push client sends only `chatId` and `messageId` to the authenticated worker. This is a good routing boundary to preserve; the downstream worker/FCM implementation still needs verification that notification text is generic and does not fetch or inject plaintext.
+- The project currently targets minSdk 24 / Java 17 and has no Signal/libsignal dependency in Gradle. A protocol adapter cannot be compiled or tested until the exact library, license and supported API are deliberately selected.
+
+**Implementation blocker:** a real protocol library decision is still required. I will not label an AES wrapper or a custom scheme as E2EE, and I will not silently introduce a dependency with licensing/distribution obligations. Until that gate is resolved, this branch remains a safe audit/test foundation and must not be merged as an encryption feature.
