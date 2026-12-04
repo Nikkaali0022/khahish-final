@@ -5524,7 +5524,7 @@ private fun MediaOpenRow(
     }
 }
 
-private fun isKhahishNetworkAvailable(context: Context): Boolean {
+internal fun isKhahishNetworkAvailable(context: Context): Boolean {
     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         ?: return false
     val network = connectivity.activeNetwork ?: return false
