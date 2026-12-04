@@ -41,7 +41,13 @@ data class KhahishOutboxItem(
     val caption: String,
     val createdAt: Long,
     val remoteUrl: String = "",
-    val status: String = "queued"
+    val status: String = "queued",
+    val outboxType: String = "chat_media",
+    val storyAudience: String = "my_friends",
+    val storyAllowedUidsJson: String = "",
+    val storyOwnerName: String = "",
+    val storyText: String = "",
+    val storyLinkUrl: String = ""
 )
 
 @Dao
@@ -63,6 +69,83 @@ interface KhahishOutboxDao {
 
     @Query("DELETE FROM khahish_outbox WHERE id=:id")
     suspend fun delete(id: String)
+    private suspend fun publishOfflineStory(db: FirebaseFirestore, item: KhahishOutboxItem, mediaUrl: String) {
+        val ownerUid = item.senderUid
+        val accepted = linkedSetOf<String>()
+        val sentRequests = com.google.android.gms.tasks.Tasks.await(
+            db.collection("messageRequests").whereEqualTo("senderUid", ownerUid)
+                .whereEqualTo("status", "accepted").get()
+        )
+        val receivedRequests = com.google.android.gms.tasks.Tasks.await(
+            db.collection("messageRequests").whereEqualTo("receiverUid", ownerUid)
+                .whereEqualTo("status", "accepted").get()
+        )
+        (sentRequests.documents + receivedRequests.documents).forEach { request ->
+            val sender = request.getString("senderUid").orEmpty()
+            val receiver = request.getString("receiverUid").orEmpty()
+            val peer = if (sender == ownerUid) receiver else sender
+            if (peer.isNotBlank() && peer != ownerUid) accepted += peer
+        }
+
+        val audience = item.storyAudience
+        val selected = when (audience) {
+            "close_friends" -> {
+                val close = com.google.android.gms.tasks.Tasks.await(
+                    db.collection("users").document(ownerUid).collection("closeFriends").get()
+                ).documents.map { it.id }.toSet()
+                accepted.filter { it in close }
+            }
+            "my_contacts" -> {
+                val chats = com.google.android.gms.tasks.Tasks.await(
+                    db.collection("chats").whereArrayContains("visibleToUids", ownerUid).get()
+                )
+                val contacts = chats.documents.flatMap { doc ->
+                    val members = doc.get("members") as? List<*> ?: emptyList<Any>()
+                    if (doc.getBoolean("isGroup") != true && members.size == 2)
+                        members.filterIsInstance<String>().filter { it != ownerUid }
+                    else emptyList()
+                }.toSet()
+                accepted.filter { it in contacts }
+            }
+            "only_share_with" -> {
+                val explicit = org.json.JSONArray(item.storyAllowedUidsJson)
+                val ids = (0 until explicit.length()).mapNotNull { explicit.optString(it).takeIf(String::isNotBlank) }.toSet()
+                accepted.filter { it in ids }
+            }
+            else -> accepted.toList()
+        }.distinct().take(500)
+        if (selected.isEmpty()) error("Story audience has no currently accepted recipients")
+
+        val now = System.currentTimeMillis()
+        val expires = now + 24L * 60L * 60L * 1000L
+        val story = hashMapOf<String, Any>(
+            "ownerUid" to ownerUid,
+            "ownerName" to item.storyOwnerName.ifBlank { "Khahish User" },
+            "text" to item.storyText.trim(),
+            "mediaUrl" to mediaUrl,
+            "mediaType" to item.mediaType,
+            "createdAt" to now,
+            "expiresAt" to expires,
+            "audience" to audience,
+            "allowedUids" to selected
+        )
+        if (item.storyLinkUrl.isNotBlank()) story["linkUrl"] = item.storyLinkUrl
+        com.google.android.gms.tasks.Tasks.await(db.collection("stories").document(item.id).set(story))
+        val batch = db.batch()
+        selected.forEach { viewerUid ->
+            val feed = db.collection("users").document(viewerUid)
+                .collection("storyFeed").document(ownerUid).collection("stories").document(item.id)
+            batch.set(feed, mapOf(
+                "ownerUid" to ownerUid,
+                "viewerUid" to viewerUid,
+                "storyId" to item.id,
+                "createdAt" to now,
+                "expiresAt" to expires
+            ))
+        }
+        com.google.android.gms.tasks.Tasks.await(batch.commit())
+    }
+
 }
 
 @Database(entities = [KhahishOutboxItem::class], version = 1, exportSchema = false)
@@ -120,13 +203,13 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                     continue
                 }
                 val file = File(item.localFilePath)
-                if (!file.exists()) {
+                if (item.localFilePath.isNotBlank() && !file.exists()) {
                     dao.setStatus(item.id, "failed_missing_file")
                     continue
                 }
                 dao.setStatus(item.id, "uploading")
                 var remote = item.remoteUrl
-                if (remote.isBlank()) {
+                if (remote.isBlank() && item.localFilePath.isNotBlank()) {
                     val resource = when (item.mediaType) {
                         "image" -> "image"
                         "document" -> "raw"
@@ -155,6 +238,12 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                 }
 
                 val db = FirebaseFirestore.getInstance()
+                if (item.outboxType == "story") {
+                    publishOfflineStory(db, item, remote)
+                    dao.delete(item.id)
+                    if (file.exists()) file.delete()
+                    continue
+                }
                 val chatRef = db.collection("chats").document(item.chatId)
                 val messageRef = chatRef.collection("messages").document(item.id)
                 val message = hashMapOf<String, Any>(
