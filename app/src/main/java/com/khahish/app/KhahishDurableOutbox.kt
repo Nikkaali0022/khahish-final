@@ -52,6 +52,9 @@ interface KhahishOutboxDao {
     @Query("SELECT * FROM khahish_outbox WHERE status IN ('queued','uploading') ORDER BY createdAt ASC")
     suspend fun pending(): List<KhahishOutboxItem>
 
+    @Query("SELECT * FROM khahish_outbox ORDER BY createdAt ASC")
+    suspend fun all(): List<KhahishOutboxItem>
+
     @Query("UPDATE khahish_outbox SET status=:status WHERE id=:id")
     suspend fun setStatus(id: String, status: String)
 
