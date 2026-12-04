@@ -457,6 +457,7 @@ fun KhahishApp() {
     var accountRestricted by remember { mutableStateOf(false) }
     var accountRestrictionReason by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("Chats") }
+    val tabHaptic = LocalHapticFeedback.current
     var showNotifications by remember { mutableStateOf(false) }
     val tabOrder = listOf("Chats", "Contacts", "Updates", "Calls", "Settings")
     var selectedChat by remember { mutableStateOf<Chat?>(null) }
@@ -932,10 +933,16 @@ fun KhahishApp() {
                                         Text("🦎", fontSize = 23.sp)
                                     }
 
-                                    IconButton(onClick = { showNotifications = true }) {
+                                    IconButton(onClick = {
+                                        if (KhahishAlertSettings.uiHapticsEnabled(appContext)) tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showNotifications = true
+                                    }) {
                                         Icon(Icons.Default.Notifications, "Notifications", tint = Color.White)
                                     }
-                                    IconButton(onClick = { tab = "Settings" }) {
+                                    IconButton(onClick = {
+                                        if (tab != "Settings" && KhahishAlertSettings.uiHapticsEnabled(appContext)) tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        tab = "Settings"
+                                    }) {
                                         Icon(
                                             Icons.Default.Settings,
                                             "Settings",
@@ -965,7 +972,12 @@ fun KhahishApp() {
                                 ).forEach { (label, icon) ->
                                     NavigationBarItem(
                                         selected = tab == label,
-                                        onClick = { tab = label },
+                                        onClick = {
+                                            if (tab != label && KhahishAlertSettings.uiHapticsEnabled(appContext)) {
+                                                tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            tab = label
+                                        },
                                         icon = { Icon(icon, label) },
                                         label = { Text(label) }
                                     )
@@ -975,7 +987,10 @@ fun KhahishApp() {
                         floatingActionButton = {
                             if (tab == "Chats") {
                                 FloatingActionButton(
-                                    onClick = { showNewChat = true },
+                                    onClick = {
+                                        if (KhahishAlertSettings.uiHapticsEnabled(appContext)) tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showNewChat = true
+                                    },
                                     containerColor = Green,
                                     contentColor = Color.White
                                 ) {
