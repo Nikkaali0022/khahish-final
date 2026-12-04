@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.media.MediaScannerConnection
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileInputStream
@@ -62,10 +63,12 @@ internal object KhahishMediaSaver {
                         }
                     } else {
                         val type = when { isImage -> Environment.DIRECTORY_PICTURES; isVideo -> Environment.DIRECTORY_MOVIES; isAudio -> Environment.DIRECTORY_MUSIC; else -> Environment.DIRECTORY_DOWNLOADS }
-                        val directory = File(context.getExternalFilesDir(type) ?: context.filesDir, "Khahish")
-                        if (!directory.exists() && !directory.mkdirs()) error("Could not create the save folder")
+                        val publicRoot = Environment.getExternalStoragePublicDirectory(type)
+                        val directory = File(publicRoot, "Khahish")
+                        if (!directory.exists() && !directory.mkdirs()) error("Could not create the public save folder")
                         val destination = File(directory, displayName)
                         destination.outputStream().use { output -> stream.copyTo(output) }
+                        MediaScannerConnection.scanFile(context, arrayOf(destination.absolutePath), arrayOf(mime), null)
                         destination.absolutePath
                     }
                 }
