@@ -83,6 +83,7 @@ fun KhahishSettingsScreen(
     var messageVibration by remember { mutableStateOf(KhahishAlertSettings.messageVibrationEnabled(context)) }
     var callVibration by remember { mutableStateOf(KhahishAlertSettings.callVibrationEnabled(context)) }
     var voiceRecordingHaptics by remember { mutableStateOf(alertPrefs.getBoolean(KhahishAlertSettings.VOICE_HAPTICS, true)) }
+    var uiTapHaptics by remember { mutableStateOf(alertPrefs.getBoolean(KhahishAlertSettings.UI_HAPTICS, true)) }
     var showStorage by remember { mutableStateOf(false) }
     var showSupport by remember { mutableStateOf(false) }
     var adminTapCount by remember { mutableStateOf(0) }
@@ -488,6 +489,10 @@ fun KhahishSettingsScreen(
                 KhahishSettingsSwitch("Voice recording haptics", "Haptic feedback on press, lock and while recording", voiceRecordingHaptics) {
                     voiceRecordingHaptics = it
                     alertPrefs.edit().putBoolean(KhahishAlertSettings.VOICE_HAPTICS, it).apply()
+                }
+                KhahishSettingsSwitch("Tab & button haptics", "A soft touch vibration when switching tabs or tapping main actions", uiTapHaptics) {
+                    uiTapHaptics = it
+                    alertPrefs.edit().putBoolean(KhahishAlertSettings.UI_HAPTICS, it).apply()
                 }
                 Text(
                     "Phone Silent/Vibrate mode and Android notification permissions still control whether alerts can make sound or vibrate.",
