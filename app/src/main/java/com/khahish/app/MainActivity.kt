@@ -115,6 +115,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 private const val CLOUDINARY_CLOUD_NAME = "koctiaes"
@@ -3006,37 +3007,19 @@ fun ConversationScreen(
     }
 
     fun performChatMediaUpload(pendingMessage: MessageItem) {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            KhahishOutboxDatabase.get(context).outbox().setStatus(pendingMessage.id, "queued")
+            KhahishDurableOutbox.schedule(context)
+        }
         pendingMediaMessages = pendingMediaMessages.map { item ->
             if (item.id == pendingMessage.id) item.copy(uploadProgress = 0, uploadFailed = false) else item
         }
-        uploadToCloudinary(
-            context, Uri.parse(pendingMessage.uploadUri),
-            when (pendingMessage.mediaType) { "image" -> "image"; "document" -> "raw"; else -> "video" },
-            onSuccess = { url ->
-                sendChatMessage(chatRef, currentUserId, pendingMessage.text, url, pendingMessage.mediaType, context) {
-                    if (pendingMessage.deleteLocalFileAfterUpload) runCatching {
-                        File(Uri.parse(pendingMessage.uploadUri).path.orEmpty()).delete()
-                    }
-                    pendingMediaMessages = pendingMediaMessages.filterNot { it.id == pendingMessage.id }
-                }
-            },
-            onError = {
-                pendingMediaMessages = pendingMediaMessages.map { item ->
-                    if (item.id == pendingMessage.id) item.copy(uploadFailed = true) else item
-                }
-                showToast(context, it)
-            },
-            onProgress = { percent ->
-                pendingMediaMessages = pendingMediaMessages.map { item ->
-                    if (item.id == pendingMessage.id) item.copy(uploadProgress = percent) else item
-                }
-            }
-        )
     }
 
     fun queueChatMedia(uri: Uri, mediaType: String, caption: String = "") {
+        val queueId = "kh_offline_" + java.util.UUID.randomUUID().toString().replace("-", "")
         val pending = MessageItem(
-            id = "local_upload_" + java.util.UUID.randomUUID(),
+            id = queueId,
             senderId = currentUserId, text = caption, mediaType = mediaType,
             timestamp = System.currentTimeMillis(), uploadProgress = 0,
             localPreviewUri = uri.toString(), uploadUri = uri.toString()
@@ -3047,7 +3030,50 @@ fun ConversationScreen(
             val lastIndex = displayedMessages.lastIndex
             if (lastIndex >= 0) messageListState.animateScrollToItem(lastIndex)
         }
-        performChatMediaUpload(pending)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                val directory = File(context.filesDir, "khahish-outbox").apply { if (!exists() && !mkdirs()) error("Could not create local media queue") }
+                val suffix = uri.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
+                val localFile = File(directory, "$queueId.$suffix")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    localFile.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("Selected attachment is no longer accessible")
+                val localUri = Uri.fromFile(localFile).toString()
+                pendingMediaMessages = pendingMediaMessages.map { if (it.id == queueId) it.copy(uploadUri = localUri, localPreviewUri = localUri) else it }
+                KhahishDurableOutbox.enqueue(context, KhahishOutboxItem(
+                    id = queueId,
+                    chatId = chatRef.id,
+                    senderUid = currentUserId,
+                    localFilePath = localFile.absolutePath,
+                    mediaType = mediaType,
+                    caption = caption,
+                    createdAt = pending.timestamp
+                ))
+            } catch (error: Exception) {
+                pendingMediaMessages = pendingMediaMessages.filterNot { it.id == queueId }
+                showToast(context, "Could not save attachment to the offline queue: ${error.message}")
+            }
+        }
+    }
+
+    LaunchedEffect(chat.id, currentUserId) {
+        while (true) {
+            val savedItems = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                KhahishOutboxDatabase.get(context).outbox().all()
+            }
+            pendingMediaMessages = savedItems.filter { it.chatId == chat.id && it.senderUid == currentUserId }
+                .map { item ->
+                    val localUri = Uri.fromFile(File(item.localFilePath)).toString()
+                    MessageItem(
+                        id = item.id, senderId = item.senderUid, text = item.caption,
+                        mediaType = item.mediaType, timestamp = item.createdAt,
+                        uploadProgress = if (item.status == "uploading") 45 else 0,
+                        localPreviewUri = localUri, uploadUri = localUri,
+                        uploadFailed = item.status.startsWith("failed")
+                    )
+                }
+            delay(1500L)
+        }
     }
 
 
