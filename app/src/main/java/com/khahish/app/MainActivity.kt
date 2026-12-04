@@ -2874,6 +2874,21 @@ fun ConversationScreen(
     val db = remember { FirebaseFirestore.getInstance() }
     val auth = remember { FirebaseAuth.getInstance() }
     val currentUserId = auth.currentUser?.uid ?: return
+    var pendingSaveRequest by remember { mutableStateOf<Triple<Uri, String, String>?>(null) }
+    fun saveAttachmentNow(uri: Uri, mediaType: String, fileName: String) {
+        KhahishMediaSaver.save(context, uri, mediaType, fileName) { result ->
+            result.onSuccess { showToast(context, "Saved to device") }
+                .onFailure { showToast(context, "Could not save attachment: " + it.message) }
+        }
+    }
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val request = pendingSaveRequest
+        pendingSaveRequest = null
+        if (granted && request != null) saveAttachmentNow(request.first, request.second, request.third)
+        else if (!granted) showToast(context, "Storage permission is needed to save media on Android 9 and older.")
+    }
     val readReceiptsEnabled = remember {
         context.getSharedPreferences("khahish_privacy_settings", Context.MODE_PRIVATE)
             .getBoolean("read_receipts", true)
@@ -3619,10 +3634,14 @@ fun ConversationScreen(
                                     if (sourceValue.isBlank()) showToast(context, "This attachment is not available to save.")
                                     else {
                                         val ext = when (item.mediaType) { "image" -> "jpg"; "video" -> "mp4"; "audio" -> "m4a"; "document" -> "file"; else -> "bin" }
-                                        KhahishMediaSaver.save(context, Uri.parse(sourceValue), item.mediaType, "Khahish_" + item.id.takeLast(12) + "." + ext) { result ->
-                                            result.onSuccess { showToast(context, "Saved to device") }
-                                                .onFailure { showToast(context, "Could not save attachment: " + it.message) }
-                                        }
+                                        val sourceUri = Uri.parse(sourceValue)
+                                        val fileName = "Khahish_" + item.id.takeLast(12) + "." + ext
+                                        if (Build.VERSION.SDK_INT <= 28 &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            pendingSaveRequest = Triple(sourceUri, item.mediaType, fileName)
+                                            legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                        } else saveAttachmentNow(sourceUri, item.mediaType, fileName)
                                     }
                                     selectedMessageIds = emptySet()
                                 }
