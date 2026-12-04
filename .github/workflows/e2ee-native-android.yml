@@ -31,4 +31,4 @@ jobs:
         run: cargo install cargo-ndk --locked
       - name: Compile native library for Android API 24
         working-directory: native/e2ee
-        run: cargo ndk -t "${{ matrix.abi }}" -p 24 build --release --locked
+        run: cargo ndk -t "${{ matrix.abi }}" -p 24 build --release
