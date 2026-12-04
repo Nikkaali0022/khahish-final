@@ -1,0 +1,57 @@
+# E2EE Phase 1 — One-to-One Text Messaging
+
+Status: implementation kickoff / design gate. **End-to-end encryption is not active in Khahish yet.** This document is not a claim that messages are encrypted.
+
+## Existing groundwork inspected
+
+- Android app: Kotlin, Compose, Firebase Authentication, Cloud Firestore; minSdk 24, Java/Kotlin 17.
+- `app/src/main/java/com/khahish/app/KhahishKeyVault.kt` provides Android Keystore-backed AES-256-GCM protection for bytes explicitly passed to it. It protects local protocol state only; it is not a messaging protocol and does not encrypt Firestore messages.
+- The repository README already marks E2EE as pending and identifies legacy history, media, search, backups and key lifecycle as separate work.
+
+## Phase 1 scope
+
+Implement authenticated, asynchronous E2EE for **one-to-one text messages only**, using an established and independently reviewed protocol implementation. Do not implement a home-grown key agreement or ratchet.
+
+The protocol/library decision must be recorded before adding a cryptographic dependency. Signal's current `libsignal` publishes Android artifacts and implements Signal Protocol, but its upstream README says use outside Signal is unsupported and its source is AGPL-3.0. Confirm project distribution/licensing compatibility and API stability before adoption; do not silently add it or copy protocol code.
+
+## Intended client/server boundary
+
+- Generate and hold identity/private/session keys on the user's device.
+- Use the existing local key vault to protect serialized protocol state where its API and Android Keystore lifecycle fit; never upload private keys or raw session secrets.
+- Publish only protocol-required public identity/prekey material and signatures through an authenticated Firestore key directory. Validate signatures and identity changes; handle one-time-prekey consumption atomically and replenish safely.
+- Encrypt before the message enters Firestore or any durable outgoing queue. Decrypt only on the receiving device after protocol authentication succeeds.
+- Firestore stores an opaque versioned encrypted envelope plus the minimum routing/receipt fields required by the existing app. No plaintext body, plaintext last-message preview, plaintext push payload, or plaintext server-side search index.
+- Keep message IDs, ordering, pending/sent/delivered/seen receipts and offline retries compatible with current behavior. Retries must resend the same ciphertext envelope, not encrypt the same message into a new duplicate.
+- Show a clear security/identity-verification state. Identity-key changes must be visible and fail safely; no silent trust reset.
+
+## Proposed envelope (adapter-level; exact protocol serialization belongs to the selected library)
+
+- `encryptionVersion`
+- `protocol` / cipher-suite identifier
+- `senderDeviceId`
+- `sessionId` (opaque)
+- `ciphertext` (opaque bytes encoded for Firestore)
+- protocol-required authenticated header / initial-session payload
+
+Do not store message plaintext or a hand-rolled nonce/key format in this envelope. Use the library's canonical serialization and authentication.
+
+## Compatibility and non-regression
+
+- Existing unencrypted history remains explicitly legacy/plaintext; do not label it encrypted or silently rewrite it. Provide an explicit, tested migration/transition design before any rollout.
+- E2EE must not break chats, message requests, replies, edits, forwards, receipts, offline outbox, search, backup/restore, media, notifications, admin tools or Firebase Spark compatibility.
+- Phase 1 does not claim group encryption, encrypted attachments, encrypted backups, multi-device key synchronization, or full-history encryption. These require separate phases.
+- Never include message text in logs, crash reports, analytics, push notifications or admin tooling.
+
+## Acceptance gates before enabling or merging
+
+1. Library and license/API decision reviewed; exact pinned versions and required Android ABIs verified against minSdk 24 and current toolchain.
+2. Protocol state/key persistence and device reinstall/key-loss/recovery behavior designed and tested.
+3. Key directory rules and authenticated key publication/retrieval reviewed; no server-trusted plaintext fallback.
+4. Two real Android accounts/devices can exchange initial and subsequent encrypted messages while one recipient is offline.
+5. Tests cover tampered ciphertext/header, invalid signatures, replay, duplicate/out-of-order delivery, identity-key change, skipped/lost prekeys, reinstall, offline retries and receipt reconciliation.
+6. Inspect Firestore documents, FCM payloads, local durable queue, backup exports and logs to verify no plaintext leakage.
+7. GitHub Actions build/tests green and real-device regression testing completed before merge or user-facing activation.
+
+## Rollout rule
+
+Keep E2EE behind an explicit, fail-closed feature gate until all acceptance gates pass. If a recipient has no valid key bundle/session, do not silently send plaintext as a fallback. Communicate the incompatibility clearly and preserve the unsent message securely.
