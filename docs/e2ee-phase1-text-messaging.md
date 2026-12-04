@@ -82,3 +82,14 @@ A focused read of the live `sendChatMessage()` implementation confirms the risk 
 - The project currently targets minSdk 24 / Java 17 and has no Signal/libsignal dependency in Gradle. A protocol adapter cannot be compiled or tested until the exact library, license and supported API are deliberately selected.
 
 **Implementation blocker:** a real protocol library decision is still required. I will not label an AES wrapper or a custom scheme as E2EE, and I will not silently introduce a dependency with licensing/distribution obligations. Until that gate is resolved, this branch remains a safe audit/test foundation and must not be merged as an encryption feature.
+
+
+## Protocol integration research update (2026-12-05)
+
+A license-compatible candidate now has a clearer status:
+
+- **vodozemac** (Matrix.org) is an actively updated Rust Olm/Megolm implementation under Apache-2.0, and its project reports a Least Authority security audit. This is a stronger license fit than AGPL Signal libraries for the current app.
+- **Android integration is not plug-and-play:** the separate `matrix-org/vodozemac-bindings` repository is explicitly marked unmaintained and contains no Android/JNI binding. The core crate is Rust (current main uses Rust edition 2024 and a recent compiler), so adding it to this Kotlin app requires a maintained JNI/UniFFI bridge, native builds for Android ABIs, and a carefully audited adapter. This has not been built or tested in this repository.
+- The Matrix Rust SDK has Android/Kotlin integration and E2EE, but adopting its full Matrix client stack into Khahish's Firebase/Firestore messaging architecture would be a major architectural change, not a drop-in crypto dependency.
+
+**Decision:** do not add deprecated libolm, and do not pretend the Apache-licensed Rust core is an Android-ready dependency. The next safe engineering step is a dedicated native-bridge feasibility/build spike with pinned upstream commit, Android ABI CI and protocol API review. Until that spike passes, the live send/listener pipeline remains unchanged and E2EE must not be enabled.
