@@ -20,6 +20,10 @@ internal object KhahishAlertSettings {
     private const val MESSAGE_VIBRATION = "message_vibration"
     private const val CALL_VIBRATION = "call_vibration"
     const val VOICE_HAPTICS = "voice_recording_haptics"
+    const val UI_HAPTICS = "ui_tap_haptics"
+
+    fun uiHapticsEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(UI_HAPTICS, true)
 
     private const val MESSAGE_PREFIX = "khahish_messages_"
     private const val CALL_PREFIX = "khahish_incoming_calls_"
