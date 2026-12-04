@@ -1,0 +1,188 @@
+package com.khahish.app
+
+import android.content.Context
+import android.net.Uri
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+@Entity(tableName = "khahish_outbox")
+data class KhahishOutboxItem(
+    @PrimaryKey val id: String,
+    val chatId: String,
+    val senderUid: String,
+    val localFilePath: String,
+    val mediaType: String,
+    val caption: String,
+    val createdAt: Long,
+    val remoteUrl: String = "",
+    val status: String = "queued"
+)
+
+@Dao
+interface KhahishOutboxDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: KhahishOutboxItem)
+
+    @Query("SELECT * FROM khahish_outbox WHERE status IN ('queued','uploading') ORDER BY createdAt ASC")
+    suspend fun pending(): List<KhahishOutboxItem>
+
+    @Query("UPDATE khahish_outbox SET status=:status WHERE id=:id")
+    suspend fun setStatus(id: String, status: String)
+
+    @Query("UPDATE khahish_outbox SET remoteUrl=:url, status='queued' WHERE id=:id")
+    suspend fun saveUploadedUrl(id: String, url: String)
+
+    @Query("DELETE FROM khahish_outbox WHERE id=:id")
+    suspend fun delete(id: String)
+}
+
+@Database(entities = [KhahishOutboxItem::class], version = 1, exportSchema = false)
+abstract class KhahishOutboxDatabase : RoomDatabase() {
+    abstract fun outbox(): KhahishOutboxDao
+
+    companion object {
+        @Volatile private var instance: KhahishOutboxDatabase? = null
+        fun get(context: Context): KhahishOutboxDatabase = instance ?: synchronized(this) {
+            instance ?: Room.databaseBuilder(
+                context.applicationContext,
+                KhahishOutboxDatabase::class.java,
+                "khahish-durable-outbox.db"
+            ).build().also { instance = it }
+        }
+    }
+}
+
+internal object KhahishDurableOutbox {
+    suspend fun enqueue(context: Context, item: KhahishOutboxItem) {
+        KhahishOutboxDatabase.get(context).outbox().insert(item)
+        schedule(context)
+    }
+
+    fun schedule(context: Context) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<KhahishOutboxWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "khahish-durable-outbox",
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            request
+        )
+    }
+}
+
+class KhahishOutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val dao = KhahishOutboxDatabase.get(applicationContext).outbox()
+        val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return@withContext Result.retry()
+        val http = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .build()
+
+        try {
+            for (item in dao.pending()) {
+                if (item.senderUid != currentUid) {
+                    dao.setStatus(item.id, "failed_account")
+                    continue
+                }
+                val file = File(item.localFilePath)
+                if (!file.exists()) {
+                    dao.setStatus(item.id, "failed_missing_file")
+                    continue
+                }
+                dao.setStatus(item.id, "uploading")
+                var remote = item.remoteUrl
+                if (remote.isBlank()) {
+                    val resource = when (item.mediaType) {
+                        "image" -> "image"
+                        "document" -> "raw"
+                        else -> "video"
+                    }
+                    val mime = when (item.mediaType) {
+                        "image" -> "image/*"
+                        "audio", "voice" -> "audio/mp4"
+                        "video" -> "video/mp4"
+                        else -> "application/octet-stream"
+                    }
+                    val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                        .addFormDataPart("upload_preset", "ml_default")
+                        .addFormDataPart("file", file.name, file.asRequestBody(mime.toMediaTypeOrNull()))
+                        .build()
+                    val request = Request.Builder()
+                        .url("https://api.cloudinary.com/v1_1/koctiaes/$resource/upload")
+                        .post(body)
+                        .build()
+                    http.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) error("Media upload failed (HTTP ${response.code})")
+                        remote = JSONObject(response.body?.string().orEmpty()).optString("secure_url")
+                        if (remote.isBlank()) error("Cloud media URL was not returned")
+                    }
+                    dao.saveUploadedUrl(item.id, remote)
+                }
+
+                val db = FirebaseFirestore.getInstance()
+                val chatRef = db.collection("chats").document(item.chatId)
+                val messageRef = chatRef.collection("messages").document(item.id)
+                val message = hashMapOf<String, Any>(
+                    "senderId" to item.senderUid,
+                    "text" to item.caption,
+                    "imageUrl" to remote,
+                    "mediaType" to item.mediaType,
+                    "timestamp" to item.createdAt,
+                    "deliveredTo" to emptyList<String>(),
+                    "readBy" to listOf(item.senderUid)
+                )
+                com.google.android.gms.tasks.Tasks.await(messageRef.set(message))
+                val preview = when (item.mediaType) {
+                    "image" -> "Photo"
+                    "video" -> "Video"
+                    "audio", "voice" -> "Audio"
+                    "document" -> "Document"
+                    else -> item.caption
+                }
+                com.google.android.gms.tasks.Tasks.await(chatRef.update(mapOf(
+                    "lastMessage" to preview,
+                    "lastMessageAt" to item.createdAt,
+                    "updatedAt" to item.createdAt
+                )))
+                dao.delete(item.id)
+                file.delete()
+            }
+            Result.success()
+        } catch (_: Exception) {
+            dao.pending().forEach { dao.setStatus(it.id, "queued") }
+            Result.retry()
+        }
+    }
+}
