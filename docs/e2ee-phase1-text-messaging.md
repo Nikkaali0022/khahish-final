@@ -93,3 +93,18 @@ A license-compatible candidate now has a clearer status:
 - The Matrix Rust SDK has Android/Kotlin integration and E2EE, but adopting its full Matrix client stack into Khahish's Firebase/Firestore messaging architecture would be a major architectural change, not a drop-in crypto dependency.
 
 **Decision:** do not add deprecated libolm, and do not pretend the Apache-licensed Rust core is an Android-ready dependency. The next safe engineering step is a dedicated native-bridge feasibility/build spike with pinned upstream commit, Android ABI CI and protocol API review. Until that spike passes, the live send/listener pipeline remains unchanged and E2EE must not be enabled.
+
+
+## Execution gate (do not bypass)
+
+This phase is **not active** until all of the following are implemented in the app and proven by CI/device tests:
+
+- A pinned, supported protocol implementation is compiled for every Android ABI shipped by Khahish (arm64-v8a at minimum; include other configured ABIs after inspecting release configuration).
+- Kotlin calls the protocol implementation through a maintained, tested JNI/UniFFI boundary; no Kotlin/JCA custom key-agreement or ratchet is permitted.
+- A per-account/device identity and authenticated public-key/prekey publication flow is implemented. Private identity/session state remains local and is encrypted with the Android Keystore vault.
+- A versioned ciphertext envelope is produced and consumed by the actual chat composer/listener. The Firestore write map is created only after encryption succeeds; decryption errors render a safe failure state and never fall back to plaintext.
+- Chat previews, reply snippets, message edits/forwarding, search, local outbox, push-worker payloads, export/restore, and logs have been reviewed and do not leak plaintext for encrypted conversations.
+- Firestore rules accept only the reviewed envelope schema for encrypted messages while retaining a distinct explicit legacy schema for historical plaintext. Rules are not loosened to arbitrary maps.
+- CI includes native compilation and protocol adapter tests; two real accounts exchange ciphertext, including offline/retry and tamper cases.
+
+A dependency or native build spike alone is **not** E2EE activation. Until these gates pass, keep the feature disabled and do not change the stable branch or claim encrypted delivery.
