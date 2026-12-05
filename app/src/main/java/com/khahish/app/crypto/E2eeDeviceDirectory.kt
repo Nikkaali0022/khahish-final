@@ -55,27 +55,28 @@ class E2eeDeviceDirectory(
                 check(existing.getString("protocol") == PROTOCOL) {
                     "Stored E2EE protocol is not supported"
                 }
-            }
-
-            val data = hashMapOf<String, Any>(
-                "deviceId" to deviceId,
-                "protocol" to PROTOCOL,
-                "signedPayload" to verified.signedPayload,
-                "signature" to verified.signature,
-                "identityFingerprint" to verified.identityFingerprint,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (existing.exists()) {
-                data["createdAt"] = existing.get("createdAt")
-                    ?: throw IllegalStateException("Device record has no creation timestamp")
+                // Keep the currently published signed OTK bundle stable on normal
+                // app relaunch/login. Refresh/replenishment needs its own verified
+                // server-key-count lifecycle; blindly replacing this record can
+                // invalidate still-unclaimed keys.
+                false
             } else {
-                data["createdAt"] = FieldValue.serverTimestamp()
+                val data = hashMapOf<String, Any>(
+                    "deviceId" to deviceId,
+                    "protocol" to PROTOCOL,
+                    "signedPayload" to verified.signedPayload,
+                    "signature" to verified.signature,
+                    "identityFingerprint" to verified.identityFingerprint,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                transaction.set(document, data, SetOptions.merge())
+                true
             }
-            transaction.set(document, data, SetOptions.merge())
-            null
-        }.onSuccessTask {
-            // Only acknowledge publication after Firestore's transaction succeeds.
-            accountStore.markOneTimeKeysPublished(accountScope)
+        }.onSuccessTask { newlyPublished ->
+            // Only acknowledge keys included in the newly committed directory
+            // bundle; existing records are deliberately left unchanged.
+            if (newlyPublished) accountStore.markOneTimeKeysPublished(accountScope)
             com.google.android.gms.tasks.Tasks.forResult<Void>(null)
         }
     }
