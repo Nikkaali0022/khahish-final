@@ -177,9 +177,6 @@ class E2eeIncomingMessageProcessor(
         chatId: String,
         receivedAtMillis: Long
     ): String {
-        require(envelope.messageKind() != PREKEY_MESSAGE) {
-            "First-contact PreKey messages require the atomic account-inbox receive path"
-        }
         require(authenticatedRecipientUid.isNotBlank() &&
             auth.currentUser?.uid == authenticatedRecipientUid) {
             "Encrypted message recipient does not match the authenticated Firebase account"
@@ -208,16 +205,33 @@ class E2eeIncomingMessageProcessor(
                 E2eeIdentityTrustStore.State.TRUSTED -> "Trusted"
             }
         }
-        return accountStore.decryptTextAndStoreIncoming(
-            accountScope = authenticatedRecipientUid,
-            sessionId = envelope.sessionId,
-            olmEnvelopeJson = envelope.olmMessageJson,
-            messageId = messageId,
-            chatId = chatId,
-            senderUid = senderBundle.ownerUid,
-            senderDeviceId = senderBundle.deviceId,
-            receivedAtMillis = receivedAtMillis
-        )
+        return if (envelope.messageKind() == PREKEY_MESSAGE) {
+            val accepted = accountStore.acceptPreKeyMessageAndStoreIncoming(
+                accountScope = authenticatedRecipientUid,
+                peerCurveKey = senderBundle.curve25519,
+                olmEnvelopeJson = envelope.olmMessageJson,
+                peerOwnerUid = senderBundle.ownerUid,
+                peerDeviceId = senderBundle.deviceId,
+                messageId = messageId,
+                chatId = chatId,
+                receivedAtMillis = receivedAtMillis
+            )
+            check(accepted.first == envelope.sessionId) {
+                "Olm pre-key message session does not match its authenticated envelope"
+            }
+            accepted.second
+        } else {
+            accountStore.decryptTextAndStoreIncoming(
+                accountScope = authenticatedRecipientUid,
+                sessionId = envelope.sessionId,
+                olmEnvelopeJson = envelope.olmMessageJson,
+                messageId = messageId,
+                chatId = chatId,
+                senderUid = senderBundle.ownerUid,
+                senderDeviceId = senderBundle.deviceId,
+                receivedAtMillis = receivedAtMillis
+            )
+        }
     }
 
     private companion object {
