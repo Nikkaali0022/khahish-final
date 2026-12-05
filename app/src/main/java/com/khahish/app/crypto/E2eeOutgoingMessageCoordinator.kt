@@ -53,6 +53,44 @@ class E2eeOutgoingMessageCoordinator(
     }
 
     /**
+     * First-contact variant that atomically stores the exact PreKey ciphertext
+     * with its new sender session before returning the envelope to the caller.
+     * A retry must load the pending record; it must not claim another OTK or
+     * encrypt the same logical message again.
+     */
+    fun encryptFirstContactAndEnqueue(
+        accountScope: String,
+        senderDeviceId: String,
+        recipientSnapshot: SignedOlmKeyBundle.Verified,
+        messageId: String,
+        chatId: String,
+        createdAtMillis: Long,
+        plaintext: String
+    ): Task<E2eeMessageEnvelope> {
+        val senderUid = requireAuthenticatedSender(accountScope, senderDeviceId)
+        val recipient = SignedOlmKeyBundle.revalidateSnapshot(recipientSnapshot)
+        require(recipient.ownerUid != senderUid) { "Cannot send to this account's own device" }
+        requireTrusted(recipient)
+        return firstContact.encryptInitialMessageWithKeyFallback(
+            accountScope = accountScope,
+            recipient = recipient,
+            chatId = chatId,
+            plaintext = plaintext,
+            senderDeviceId = senderDeviceId,
+            pendingMessageId = messageId,
+            createdAtMillis = createdAtMillis
+        ).continueWith { completed ->
+            val encrypted = completed.getResult(Exception::class.java)
+                ?: throw IllegalStateException("Olm encryption returned no ciphertext")
+            E2eeMessageEnvelope.fromEncryptedText(
+                senderDeviceId = senderDeviceId,
+                recipientDeviceId = recipient.deviceId,
+                encrypted = encrypted
+            )
+        }
+    }
+
+    /**
      * Creates an independent first-contact Olm envelope for every published
      * device belonging to the same recipient account. Each device gets its
      * own OTK claim and ratchet session; ciphertext is never copied between
