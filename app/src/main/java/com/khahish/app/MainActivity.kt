@@ -4705,7 +4705,7 @@ fun ConversationScreen(
                                                 if (messages.any { it.id in selectedMessageIds && it.isEncrypted }) {
                                                     forwarding = false
                                                     showToast(context, "Encrypted messages cannot be forwarded until secure re-encryption is available.")
-                                                    return@TextButton
+                                                    return@addOnSuccessListener
                                                 }
                                                 if (!existing.exists()) {
                                                     forwarding = false
