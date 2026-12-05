@@ -33,6 +33,9 @@ class E2eeDeviceDirectory(
         require(accountScope == uid) { "Olm account scope does not match signed-in account" }
         require(deviceId.matches(DEVICE_ID_PATTERN)) { "Invalid E2EE device ID" }
 
+        // Keep a small local OTK reserve. Persist generated keys before the
+        // upload so network failures cannot lose private keys or reuse them.
+        accountStore.ensureOneTimeKeyPool(accountScope)
         val signedBundle = accountStore.exportSignedPublicKeyBundle(accountScope, deviceId)
         val verified = SignedOlmKeyBundle.verify(signedBundle, uid, deviceId)
         val document = firestore.collection("users")
