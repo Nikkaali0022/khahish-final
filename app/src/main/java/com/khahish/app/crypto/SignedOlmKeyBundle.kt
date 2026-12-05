@@ -11,6 +11,8 @@ import java.security.MessageDigest
  */
 object SignedOlmKeyBundle {
     data class Verified(
+        val ownerUid: String,
+        val deviceId: String,
         val curve25519: String,
         val ed25519: String,
         val oneTimeKeys: List<String>,
@@ -20,7 +22,11 @@ object SignedOlmKeyBundle {
         val identityFingerprint: String
     )
 
-    fun verify(encodedBundle: String): Verified {
+    fun verify(
+        encodedBundle: String,
+        expectedOwnerUid: String? = null,
+        expectedDeviceId: String? = null
+    ): Verified {
         require(encodedBundle.length in 1..32_768) { "Key bundle size is invalid" }
         val outer = JSONObject(encodedBundle)
         require(outer.keys().asSequence().toSet() == setOf("signedPayload", "signature")) {
@@ -31,10 +37,16 @@ object SignedOlmKeyBundle {
         require(payload.length in 1..24_000 && signature.length in 1..256)
         val body = JSONObject(payload)
         require(body.keys().asSequence().toSet() ==
-            setOf("curve25519", "ed25519", "oneTimeKeys", "fallbackKey", "algorithm")) {
+            setOf("ownerUid", "deviceId", "curve25519", "ed25519", "oneTimeKeys", "fallbackKey", "algorithm")) {
             "Unexpected signed payload fields"
         }
         require(body.getString("algorithm") == "m.olm.v1") { "Unsupported Olm algorithm" }
+        val ownerUid = body.getString("ownerUid")
+        val deviceId = body.getString("deviceId")
+        require(ownerUid.isNotBlank() && ownerUid.length <= 128) { "Invalid signed owner UID" }
+        require(deviceId.matches(DEVICE_ID_PATTERN)) { "Invalid signed device ID" }
+        require(expectedOwnerUid == null || ownerUid == expectedOwnerUid) { "Bundle owner UID does not match directory owner" }
+        require(expectedDeviceId == null || deviceId == expectedDeviceId) { "Bundle device ID does not match directory path" }
         val curve = body.getString("curve25519")
         val ed = body.getString("ed25519")
         require(curve.matches(KEY_PATTERN) && ed.matches(KEY_PATTERN)) { "Malformed identity key" }
@@ -52,11 +64,12 @@ object SignedOlmKeyBundle {
         val fingerprint = MessageDigest.getInstance("SHA-256")
             .digest((curve + ":" + ed).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        return Verified(curve, ed, keys, fallback, payload, signature, fingerprint)
+        return Verified(ownerUid, deviceId, curve, ed, keys, fallback, payload, signature, fingerprint)
     }
 
     private fun JSONArray.toSetStrings(): List<String> =
         (0 until length()).map { getString(it) }
 
     private val KEY_PATTERN = Regex("^[A-Za-z0-9+/]{43}=$")
+    private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,80}$")
 }
