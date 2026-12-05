@@ -91,6 +91,10 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.firebase.auth.FirebaseAuth
+import android.util.Log
+import com.khahish.app.crypto.E2eeDeviceDirectory
+import com.khahish.app.crypto.E2eeDeviceIdStore
+import com.khahish.app.crypto.KhahishOlmAccountStore
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -325,9 +329,30 @@ class MainActivity : ComponentActivity() {
         if (presenceUid != null && presenceUid != newUid) updateKhahishPresence(presenceUid, false)
         if (newUid != null && presenceUid != newUid) {
             KhahishMessagingService.syncCurrentToken(this@MainActivity)
+            registerE2eeDeviceIdentity(newUid)
         }
         presenceUid = newUid
         if (appInForeground) updateKhahishPresence(newUid, true)
+    }
+
+    /** Register a stable signed Olm device identity after Firebase login.
+     * This is discovery groundwork only; message encryption remains gated until
+     * receive/decrypt, trust UI, OTK lifecycle, and plaintext-leak paths are connected.
+     */
+    private fun registerE2eeDeviceIdentity(uid: String) {
+        Thread {
+            try {
+                val deviceId = E2eeDeviceIdStore(this).getOrCreate(uid)
+                val accountStore = KhahishOlmAccountStore(this)
+                accountStore.loadOrCreate(uid)
+                E2eeDeviceDirectory().publishOwnDevice(accountStore, uid, deviceId)
+                    .addOnFailureListener { error ->
+                        Log.w("KhahishE2EE", "Public device identity registration failed", error)
+                    }
+            } catch (error: Exception) {
+                Log.w("KhahishE2EE", "Local E2EE identity setup failed", error)
+            }
+        }.start()
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
