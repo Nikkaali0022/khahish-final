@@ -145,7 +145,7 @@ class KhahishOlmAccountStore(
         plaintext: String,
         peerOwnerUid: String? = null,
         peerDeviceId: String? = null,
-        pendingMessage: E2eePendingMessageStore.PendingMessage? = null
+        pendingMessageFactory: ((EncryptedText) -> E2eePendingMessageStore.PendingMessage)? = null
     ): EncryptedText {
         validateScope(accountScope)
         require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) { "Invalid text payload size" }
@@ -155,6 +155,8 @@ class KhahishOlmAccountStore(
             peerCurveKey, peerOneTimeKey, plaintext
         ))
         val sessionId = result.getString("sessionId")
+        val encrypted = EncryptedText(sessionId, result.getString("message"))
+        val pendingMessage = pendingMessageFactory?.invoke(encrypted)
         saveSession(
             accountScope,
             sessionId,
@@ -163,7 +165,7 @@ class KhahishOlmAccountStore(
             peerDeviceId = peerDeviceId,
             pendingMessage = pendingMessage
         )
-        return EncryptedText(sessionId, result.getString("message"))
+        return encrypted
     }
 
     /**
