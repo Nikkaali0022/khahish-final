@@ -53,6 +53,58 @@ class E2eeOutgoingMessageCoordinator(
     }
 
     /**
+     * Creates an independent first-contact Olm envelope for every published
+     * device belonging to the same recipient account. Each device gets its
+     * own OTK claim and ratchet session; ciphertext is never copied between
+     * devices. The returned list is all-or-fail so callers cannot accidentally
+     * send a partial device fan-out as if it were complete.
+     *
+     * This method is for initial session establishment only. Later messages
+     * must use each device's corresponding established session separately.
+     */
+    fun encryptInitialMessageForDevices(
+        accountScope: String,
+        senderDeviceId: String,
+        recipientSnapshots: List<SignedOlmKeyBundle.Verified>,
+        chatId: String,
+        plaintext: String
+    ): Task<List<E2eeMessageEnvelope>> {
+        require(recipientSnapshots.isNotEmpty()) { "Recipient has no published E2EE devices" }
+        val verified = recipientSnapshots.map(SignedOlmKeyBundle::revalidateSnapshot)
+        val recipientUid = verified.first().ownerUid
+        require(verified.all { it.ownerUid == recipientUid }) {
+            "Multi-device fan-out must target one recipient account"
+        }
+        require(verified.map { it.deviceId }.distinct().size == verified.size) {
+            "Recipient device list contains duplicate device IDs"
+        }
+        require(recipientUid != auth.currentUser?.uid) {
+            "Recipient device list must not contain the sender account"
+        }
+
+        // Chain in deterministic device-list order. A failure rejects the
+        // entire fan-out; callers must not publish a partial recipient set.
+        var chain: Task<List<E2eeMessageEnvelope>> = Tasks.forResult(emptyList())
+        verified.forEach { recipient ->
+            chain = chain.continueWithTask { previous ->
+                val accumulated = previous.getResult(Exception::class.java)
+                    ?: throw IllegalStateException("Missing accumulated E2EE envelopes")
+                encryptFirstContact(
+                    accountScope = accountScope,
+                    senderDeviceId = senderDeviceId,
+                    recipientSnapshot = recipient,
+                    chatId = chatId,
+                    plaintext = plaintext
+                ).continueWith { encrypted ->
+                    accumulated + (encrypted.getResult(Exception::class.java)
+                        ?: throw IllegalStateException("Device encryption returned no envelope"))
+                }
+            }
+        }
+        return chain
+    }
+
+    /**
      * Encrypts a subsequent message on an existing session. A missing session,
      * changed recipient identity, or untrusted fingerprint fails closed.
      */
