@@ -23,6 +23,26 @@ class E2eeMessageEnvelopeInstrumentedTest {
     )
 
     @Test
+    fun ratchetOutputBuildsCiphertextOnlyFirestoreEnvelope() {
+        val encrypted = com.khahish.app.crypto.KhahishOlmAccountStore.EncryptedText(
+            sessionId = "session-factory-test",
+            olmEnvelopeJson = """{"type":0,"body":"opaque-ciphertext"}"""
+        )
+        val envelope = E2eeMessageEnvelope.fromEncryptedText(
+            senderDeviceId = "sender_device_01",
+            recipientDeviceId = "recipient_device_01",
+            encrypted = encrypted
+        )
+        val fields = envelope.toFirestoreFields()
+        assertEquals(true, fields["e2ee"])
+        assertEquals("session-factory-test", fields["olmSessionId"])
+        assertEquals(encrypted.olmEnvelopeJson, fields["olmCiphertext"])
+        assertEquals(false, fields.containsKey("text"))
+        assertEquals(false, fields.containsKey("replyToText"))
+        assertEquals(false, fields.containsKey("lastMessage"))
+    }
+
+    @Test
     fun validEncryptedDocumentRoundTripsEnvelopeFields() {
         val decoded = E2eeMessageEnvelope.fromFirestoreFields(validFields())
         val encoded = decoded.toFirestoreFields()
