@@ -65,6 +65,8 @@ class KhahishOlmAccountStore(
         validateScope(accountScope)
         val sessionIds = readSessionIndex(accountScope)
         val editor = preferences.edit().remove(storageKey(accountScope)).remove(sessionIndexKey(accountScope))
+        val peerPrefix = "peer_session_" + digest(accountScope) + "_"
+        preferences.all.keys.filter { it.startsWith(peerPrefix) }.forEach(editor::remove)
         sessionIds.forEach { id ->
             editor.remove(sessionStorageKey(accountScope, id))
             vault.deleteKey(sessionAlias(accountScope, id))
@@ -297,7 +299,7 @@ class KhahishOlmAccountStore(
     }
 
     private fun peerSessionKey(scope: String, peerUid: String, peerDeviceId: String) =
-        "peer_session_" + digest("$scope:$peerUid:$peerDeviceId")
+        "peer_session_" + digest(scope) + "_" + digest("$peerUid:$peerDeviceId")
 
     private fun readSession(scope: String, sessionId: String): String {
         val encoded = preferences.getString(sessionStorageKey(scope, sessionId), null)
