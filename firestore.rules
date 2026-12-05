@@ -743,6 +743,15 @@ service cloud.firestore {
 
         allow update: if canAccessChatContent(chatId)
           && request.resource.data.senderId == resource.data.senderId
+          // Encrypted message protocol fields are immutable. Only receipts,
+          // per-user hide/star markers and reactions may change; plaintext
+          // edits/reply excerpts can never be introduced after encryption.
+          && (
+            resource.data.get('e2ee', false) != true
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'deliveredTo', 'readBy', 'hiddenFor', 'starredBy', 'reactions'
+            ])
+          )
           && (
             // Only the original sender can edit message text.
             (
