@@ -25,6 +25,7 @@ class E2eeFirstContactCoordinator(
         accountScope: String,
         recipient: SignedOlmKeyBundle.Verified,
         oneTimeKey: String,
+        chatId: String,
         plaintext: String
     ): Task<KhahishOlmAccountStore.EncryptedText> {
         val senderUid = auth.currentUser?.uid
@@ -53,7 +54,7 @@ class E2eeFirstContactCoordinator(
             }
         }
 
-        return claimStore.claim(checkedRecipient, oneTimeKey).onSuccessTask {
+        return claimStore.claim(checkedRecipient, oneTimeKey, chatId).onSuccessTask {
             // encryptText commits the encrypted session pickle before returning.
             Tasks.forResult(accountStore.encryptText(
                 accountScope, checkedRecipient.curve25519, oneTimeKey, plaintext
