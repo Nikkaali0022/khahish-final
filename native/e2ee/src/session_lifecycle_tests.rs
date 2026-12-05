@@ -74,3 +74,15 @@ fn session_pickle_rejects_wrong_local_key() {
     let encrypted = session.pickle().encrypt(&PICKLE_KEY);
     assert!(SessionPickle::from_encrypted(&encrypted, &[0xC7; 32]).is_err());
 }
+
+
+#[test]
+fn identity_signature_verifies_exact_bundle_bytes_and_rejects_tampering() {
+    let account = Account::new();
+    let payload = br#"{"algorithm":"m.olm.v1","curve25519":"fixture","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
+    let signature = account.sign(payload);
+    let identity = account.identity_keys();
+    assert!(identity.ed25519.verify(payload, &signature).is_ok());
+    let changed = br#"{"algorithm":"m.olm.v1","curve25519":"changed","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
+    assert!(identity.ed25519.verify(changed, &signature).is_err());
+}
