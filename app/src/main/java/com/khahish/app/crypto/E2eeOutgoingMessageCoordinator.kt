@@ -135,6 +135,27 @@ class E2eeOutgoingMessageCoordinator(
         )
     }
 
+    /**
+     * Resolves the established outbound session from the authenticated peer
+     * device binding saved with the first-contact session pickle.
+     */
+    fun encryptEstablishedSessionForDevice(
+        accountScope: String,
+        senderDeviceId: String,
+        recipientSnapshot: SignedOlmKeyBundle.Verified,
+        plaintext: String
+    ): E2eeMessageEnvelope {
+        val recipient = SignedOlmKeyBundle.revalidateSnapshot(recipientSnapshot)
+        val sessionId = accountStore.findOutboundSession(
+            accountScope, recipient.ownerUid, recipient.deviceId
+        ) ?: throw IllegalStateException(
+            "No established Olm session exists for this recipient device; first contact is required"
+        )
+        return encryptEstablishedSession(
+            accountScope, senderDeviceId, recipient, sessionId, plaintext
+        )
+    }
+
     private fun requireAuthenticatedSender(accountScope: String, senderDeviceId: String): String {
         val uid = auth.currentUser?.uid
             ?: throw IllegalStateException("Sign in before encrypting a message")
