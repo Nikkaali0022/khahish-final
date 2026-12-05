@@ -130,7 +130,14 @@ class KhahishOlmAccountStore(
 
     /** Creates a protocol ciphertext and persists its ratchet state before returning it. */
     @Synchronized
-    fun encryptText(accountScope: String, peerCurveKey: String, peerOneTimeKey: String, plaintext: String): EncryptedText {
+    fun encryptText(
+        accountScope: String,
+        peerCurveKey: String,
+        peerOneTimeKey: String,
+        plaintext: String,
+        peerOwnerUid: String? = null,
+        peerDeviceId: String? = null
+    ): EncryptedText {
         validateScope(accountScope)
         require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) { "Invalid text payload size" }
         val bundle = readAccountBundle(accountScope)
@@ -139,7 +146,13 @@ class KhahishOlmAccountStore(
             peerCurveKey, peerOneTimeKey, plaintext
         ))
         val sessionId = result.getString("sessionId")
-        saveSession(accountScope, sessionId, result.getString("sessionPickle"))
+        saveSession(
+            accountScope,
+            sessionId,
+            result.getString("sessionPickle"),
+            peerOwnerUid = peerOwnerUid,
+            peerDeviceId = peerDeviceId
+        )
         return EncryptedText(sessionId, result.getString("message"))
     }
 
@@ -236,7 +249,20 @@ class KhahishOlmAccountStore(
     private fun sessionAad(scope: String, sessionId: String) =
         ("khahish:olm-session:1:" + digest(scope) + ":" + digest(sessionId)).toByteArray(Charsets.UTF_8)
 
-    private fun saveSession(scope: String, sessionId: String, encryptedPickle: String) {
+    private fun saveSession(
+        scope: String,
+        sessionId: String,
+        encryptedPickle: String,
+        peerOwnerUid: String? = null,
+        peerDeviceId: String? = null
+    ) {
+        require((peerOwnerUid == null) == (peerDeviceId == null)) {
+            "Peer UID and device ID must be supplied together"
+        }
+        if (peerOwnerUid != null) {
+            require(peerOwnerUid.isNotBlank() && peerOwnerUid.length <= 128)
+            require(peerDeviceId!!.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
+        }
         val alias = sessionAlias(scope, sessionId)
         val aad = sessionAad(scope, sessionId)
         val blob = vault.encrypt(alias, encryptedPickle.toByteArray(Charsets.UTF_8), aad)
@@ -247,11 +273,31 @@ class KhahishOlmAccountStore(
         val value = Base64.encodeToString(outer.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val ids = readSessionIndex(scope) + sessionId
         val index = JSONArray(ids.sorted())
-        check(preferences.edit()
+        val editor = preferences.edit()
             .putString(sessionStorageKey(scope, sessionId), value)
             .putString(sessionIndexKey(scope), index.toString())
-            .commit()) { "Could not persist encrypted Olm session" }
+        if (peerOwnerUid != null && peerDeviceId != null) {
+            // Session pickle and its peer routing index commit together.
+            editor.putString(peerSessionKey(scope, peerOwnerUid, peerDeviceId), sessionId)
+        }
+        check(editor.commit()) { "Could not persist encrypted Olm session" }
     }
+
+    /** Returns the durable outbound session bound to this exact peer device. */
+    @Synchronized
+    fun findOutboundSession(accountScope: String, peerOwnerUid: String, peerDeviceId: String): String? {
+        validateScope(accountScope)
+        require(peerOwnerUid.isNotBlank() && peerOwnerUid.length <= 128)
+        require(peerDeviceId.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
+        val id = preferences.getString(peerSessionKey(accountScope, peerOwnerUid, peerDeviceId), null)
+            ?: return null
+        // Do not return a stale index that points at a missing session pickle.
+        if (!preferences.contains(sessionStorageKey(accountScope, id))) return null
+        return id
+    }
+
+    private fun peerSessionKey(scope: String, peerUid: String, peerDeviceId: String) =
+        "peer_session_" + digest("$scope:$peerUid:$peerDeviceId")
 
     private fun readSession(scope: String, sessionId: String): String {
         val encoded = preferences.getString(sessionStorageKey(scope, sessionId), null)
