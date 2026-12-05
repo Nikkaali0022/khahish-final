@@ -70,7 +70,7 @@ class E2eeIdentityTrustStore(
         expectedOldFingerprint: String,
         newlyVerifiedFingerprint: String
     ) {
-        requireCurrentUser(ownerUid)
+        requireSignedInUser()
         validateIdentity(ownerUid, deviceId, expectedOldFingerprint)
         validateIdentity(ownerUid, deviceId, newlyVerifiedFingerprint)
         check(expectedOldFingerprint != newlyVerifiedFingerprint) {
