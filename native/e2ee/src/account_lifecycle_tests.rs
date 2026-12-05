@@ -83,4 +83,30 @@ mod tests {
         assert_eq!(account.stored_one_time_key_count(), 12);
     }
 
+    #[test]
+    fn otk_pool_replenishment_is_idempotent_and_survives_pickle() {
+        let mut account = Account::new();
+        account.generate_one_time_keys(3);
+        assert_eq!(account.stored_one_time_key_count(), 3);
+
+        // Top up to a target pool size; the operation must not over-generate.
+        account.generate_one_time_keys(5 - account.stored_one_time_key_count());
+        assert_eq!(account.stored_one_time_key_count(), 5);
+        assert_eq!(account.one_time_keys().len(), 5);
+
+        // Running the same target calculation again is a no-op.
+        let missing = 5usize.saturating_sub(account.stored_one_time_key_count());
+        if missing > 0 {
+            account.generate_one_time_keys(missing);
+        }
+        assert_eq!(account.stored_one_time_key_count(), 5);
+
+        let encrypted_pickle = account.pickle().encrypt(&TEST_PICKLE_KEY);
+        let restored: Account = AccountPickle::from_encrypted(
+            &encrypted_pickle, &TEST_PICKLE_KEY
+        ).expect("replenished pool persists").into();
+        assert_eq!(restored.stored_one_time_key_count(), 5);
+        assert_eq!(restored.one_time_keys().len(), 5);
+    }
+
 }
