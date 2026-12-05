@@ -73,10 +73,14 @@ class KhahishOlmAccountStore(
         }
         check(editor.commit()) { "Could not remove local Olm account/session records" }
         // Account reset must not leave retryable ciphertext from the previous identity.
-        E2eePendingMessageStore(appContext).deleteAccountQueue(accountScope)
+        pendingMessageStore().deleteAccountQueue(accountScope)
         vault.deleteKey(keyAlias(accountScope))
     }
 
+
+    /** Returns the outbox view backed by the same preference file as ratchet state. */
+    fun pendingMessageStore(): E2eePendingMessageStore =
+        E2eePendingMessageStore(appContext, preferenceFile)
 
     data class OneTimeKeyPool(val storedCount: Int, val unpublishedCount: Int)
 
