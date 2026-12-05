@@ -143,6 +143,29 @@ class KhahishOlmAccountStore(
         return EncryptedText(sessionId, result.getString("message"))
     }
 
+    /**
+     * Encrypts a subsequent message on an already-established Olm session.
+     * The updated ratchet pickle is committed before ciphertext is returned.
+     * Retries must persist and resend this exact returned envelope, not call
+     * this method again for the same logical message.
+     */
+    @Synchronized
+    fun encryptTextInSession(accountScope: String, sessionId: String, plaintext: String): EncryptedText {
+        validateScope(accountScope)
+        require(sessionId.isNotBlank() && sessionId.length <= 256) { "Invalid Olm session ID" }
+        require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) { "Invalid text payload size" }
+        val bundle = readAccountBundle(accountScope)
+        val session = readSession(accountScope, sessionId)
+        val result = JSONObject(NativeE2eeBridge.nativeEncryptOlmMessage(
+            session, bundle.getString("pickleKey"), plaintext
+        ))
+        check(result.getString("sessionId") == sessionId) {
+            "Native Olm ratchet returned a different session ID"
+        }
+        saveSession(accountScope, sessionId, result.getString("sessionPickle"))
+        return EncryptedText(sessionId, result.getString("message"))
+    }
+
     /** Establishes a receive session; account OTK consumption and session state are stored encrypted. */
     @Synchronized
     fun acceptPreKeyMessage(accountScope: String, peerCurveKey: String, olmEnvelopeJson: String): Pair<String, String> {
