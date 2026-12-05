@@ -73,6 +73,10 @@ class E2eeDeviceDirectory(
             }
             transaction.set(document, data, SetOptions.merge())
             null
+        }.onSuccessTask {
+            // Only acknowledge publication after Firestore's transaction succeeds.
+            accountStore.markOneTimeKeysPublished(accountScope)
+            com.google.android.gms.tasks.Tasks.forResult<Void>(null)
         }
     }
 
