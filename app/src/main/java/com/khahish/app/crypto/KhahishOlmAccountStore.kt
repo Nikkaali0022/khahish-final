@@ -68,6 +68,108 @@ class KhahishOlmAccountStore(
         vault.deleteKey(keyAlias(accountScope))
     }
 
+
+    data class EncryptedText(val sessionId: String, val olmEnvelopeJson: String)
+
+    /** Creates a protocol ciphertext and persists its ratchet state before returning it. */
+    @Synchronized
+    fun encryptText(accountScope: String, peerCurveKey: String, peerOneTimeKey: String, plaintext: String): EncryptedText {
+        validateScope(accountScope)
+        require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) { "Invalid text payload size" }
+        val bundle = readAccountBundle(accountScope)
+        val result = JSONObject(NativeE2eeBridge.nativeCreateOutboundSession(
+            bundle.getString("pickle"), bundle.getString("pickleKey"),
+            peerCurveKey, peerOneTimeKey, plaintext
+        ))
+        val sessionId = result.getString("sessionId")
+        saveSession(accountScope, sessionId, result.getString("sessionPickle"))
+        return EncryptedText(sessionId, result.getString("message"))
+    }
+
+    /** Establishes a receive session; account OTK consumption and session state are stored encrypted. */
+    @Synchronized
+    fun acceptPreKeyMessage(accountScope: String, peerCurveKey: String, olmEnvelopeJson: String): Pair<String, String> {
+        validateScope(accountScope)
+        val bundle = readAccountBundle(accountScope)
+        val result = JSONObject(NativeE2eeBridge.nativeAcceptPreKeyMessage(
+            bundle.getString("pickle"), bundle.getString("pickleKey"), peerCurveKey, olmEnvelopeJson
+        ))
+        bundle.put("pickle", result.getString("accountPickle"))
+        persistAccountBundle(accountScope, bundle)
+        val sessionId = result.getString("sessionId")
+        saveSession(accountScope, sessionId, result.getString("sessionPickle"))
+        return sessionId to result.getString("plaintext")
+    }
+
+    /** Advances and durably saves the ratchet before the caller commits delivery/read state. */
+    @Synchronized
+    fun decryptText(accountScope: String, sessionId: String, olmEnvelopeJson: String): String {
+        validateScope(accountScope)
+        require(sessionId.isNotBlank() && sessionId.length <= 256)
+        val session = readSession(accountScope, sessionId)
+        val bundle = readAccountBundle(accountScope)
+        val result = JSONObject(NativeE2eeBridge.nativeDecryptOlmMessage(
+            session, bundle.getString("pickleKey"), olmEnvelopeJson
+        ))
+        saveSession(accountScope, sessionId, result.getString("sessionPickle"))
+        return result.getString("plaintext")
+    }
+
+    private fun readAccountBundle(scope: String): JSONObject {
+        val encoded = preferences.getString(storageKey(scope), null)
+            ?: throw IllegalStateException("Olm account is not initialized")
+        val outer = JSONObject(String(Base64.decode(encoded, Base64.NO_WRAP), Charsets.UTF_8))
+        val blob = KhahishKeyVault.EncryptedBlob(
+            outer.getInt("v"),
+            Base64.decode(outer.getString("iv"), Base64.NO_WRAP),
+            Base64.decode(outer.getString("ct"), Base64.NO_WRAP)
+        )
+        return JSONObject(String(vault.decrypt(keyAlias(scope), blob, associatedData(scope)), Charsets.UTF_8))
+    }
+
+    private fun persistAccountBundle(scope: String, bundle: JSONObject) {
+        val blob = vault.encrypt(keyAlias(scope), bundle.toString().toByteArray(Charsets.UTF_8), associatedData(scope))
+        val outer = JSONObject()
+            .put("v", blob.version)
+            .put("iv", Base64.encodeToString(blob.iv, Base64.NO_WRAP))
+            .put("ct", Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP))
+        val encoded = Base64.encodeToString(outer.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        check(preferences.edit().putString(storageKey(scope), encoded).commit()) {
+            "Could not persist encrypted Olm account state"
+        }
+    }
+
+    private fun sessionStorageKey(scope: String, sessionId: String) = "session_" + digest(scope + ":" + sessionId)
+    private fun sessionAlias(scope: String, sessionId: String) = "os." + digest(scope + ":" + sessionId).take(60)
+    private fun sessionAad(scope: String, sessionId: String) =
+        ("khahish:olm-session:1:" + digest(scope) + ":" + digest(sessionId)).toByteArray(Charsets.UTF_8)
+
+    private fun saveSession(scope: String, sessionId: String, encryptedPickle: String) {
+        val alias = sessionAlias(scope, sessionId)
+        val aad = sessionAad(scope, sessionId)
+        val blob = vault.encrypt(alias, encryptedPickle.toByteArray(Charsets.UTF_8), aad)
+        val outer = JSONObject()
+            .put("v", blob.version)
+            .put("iv", Base64.encodeToString(blob.iv, Base64.NO_WRAP))
+            .put("ct", Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP))
+        val value = Base64.encodeToString(outer.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        check(preferences.edit().putString(sessionStorageKey(scope, sessionId), value).commit()) {
+            "Could not persist encrypted Olm session"
+        }
+    }
+
+    private fun readSession(scope: String, sessionId: String): String {
+        val encoded = preferences.getString(sessionStorageKey(scope, sessionId), null)
+            ?: throw IllegalStateException("Olm session is unavailable; refusing plaintext fallback")
+        val outer = JSONObject(String(Base64.decode(encoded, Base64.NO_WRAP), Charsets.UTF_8))
+        val blob = KhahishKeyVault.EncryptedBlob(
+            outer.getInt("v"),
+            Base64.decode(outer.getString("iv"), Base64.NO_WRAP),
+            Base64.decode(outer.getString("ct"), Base64.NO_WRAP)
+        )
+        return String(vault.decrypt(sessionAlias(scope, sessionId), blob, sessionAad(scope, sessionId)), Charsets.UTF_8)
+    }
+
     private fun parseIdentity(json: String): Identity {
         val value = JSONObject(json)
         return Identity(value.getString("curve25519"), value.getString("ed25519"))
