@@ -2,6 +2,7 @@ package com.khahish.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.khahish.app.crypto.E2eeMessageEnvelope
+import com.khahish.app.crypto.messageKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Test
