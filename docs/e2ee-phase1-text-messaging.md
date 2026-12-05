@@ -1,6 +1,6 @@
 # E2EE Phase 1 — One-to-One Text Messaging
 
-Status: implementation kickoff / design gate. **End-to-end encryption is not active in Khahish yet.** This document is not a claim that messages are encrypted.
+Status: protocol foundation in progress. **End-to-end encryption is not active in Khahish yet.** This document is not a claim that messages are encrypted.
 
 ## Existing groundwork inspected
 
@@ -12,7 +12,9 @@ Status: implementation kickoff / design gate. **End-to-end encryption is not act
 
 Implement authenticated, asynchronous E2EE for **one-to-one text messages only**, using an established and independently reviewed protocol implementation. Do not implement a home-grown key agreement or ratchet.
 
-The protocol/library decision must be recorded before adding a cryptographic dependency. Signal's current `libsignal` publishes Android artifacts and implements Signal Protocol, but its upstream README says use outside Signal is unsupported and its source is AGPL-3.0. Confirm project distribution/licensing compatibility and API stability before adoption; do not silently add it or copy protocol code.
+### Protocol/library decision (recorded)
+
+Phase 1 is using the pinned `vodozemac = =0.12.0` Rust crate through the Android JNI bridge, implementing Matrix Olm (one-to-one Double Ratchet). The upstream project is Apache-2.0 and has a published security audit; its protocol implementation is used rather than a home-grown cipher. Native host tests and Android ABI compile checks are required on every change. This decision does not mean the app's chat pipeline is integrated or E2EE enabled.
 
 ## Intended client/server boundary
 
@@ -44,7 +46,7 @@ Do not store message plaintext or a hand-rolled nonce/key format in this envelop
 
 ## Acceptance gates before enabling or merging
 
-1. Library and license/API decision reviewed; exact pinned versions and required Android ABIs verified against minSdk 24 and current toolchain.
+1. Protocol/license decision recorded (pinned vodozemac 0.12.0, Apache-2.0); required Android ABIs verified against minSdk 24 and current toolchain.
 2. Protocol state/key persistence and device reinstall/key-loss/recovery behavior designed and tested.
 3. Key directory rules and authenticated key publication/retrieval reviewed; no server-trusted plaintext fallback.
 4. Two real Android accounts/devices can exchange initial and subsequent encrypted messages while one recipient is offline.
