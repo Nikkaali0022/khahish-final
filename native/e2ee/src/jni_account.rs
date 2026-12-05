@@ -51,3 +51,41 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeRestor
         Ok(result.into_raw())
     }).resolve::<ThrowRuntimeExAndDefault>()
 }
+
+/// Export a deterministic public Olm key bundle with an Ed25519 signature.
+/// The caller must publish it only through an authenticated key-directory transaction.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeExportSignedKeyBundle<'caller>(
+    mut unowned_env: EnvUnowned<'caller>, _class: JClass<'caller>,
+    encrypted_pickle: JString<'caller>, key_hex: JString<'caller>,
+) -> jstring {
+    unowned_env.with_env(|env| -> jni::errors::Result<jstring> {
+        let pickle_text = encrypted_pickle.try_to_string(env)?;
+        let key_text = key_hex.try_to_string(env)?;
+        let key = parse_pickle_key(&key_text).map_err(|_| jni::errors::Error::JavaException)?;
+        let pickle = AccountPickle::from_encrypted(&pickle_text, &key)
+            .map_err(|_| jni::errors::Error::JavaException)?;
+        let account: Account = pickle.into();
+        let identity = account.identity_keys();
+        let mut otks: Vec<String> = account.one_time_keys().values()
+            .map(|value| value.to_base64()).collect();
+        otks.sort();
+        let fallback = account.fallback_key().values()
+            .next().map(|value| value.to_base64());
+        // Sign the exact compact JSON bytes. The server must retain these bytes
+        // verbatim and clients must verify them with this bundle's Ed25519 key.
+        let payload = serde_json::json!({
+            "curve25519": identity.curve25519.to_base64(),
+            "ed25519": identity.ed25519.to_base64(),
+            "oneTimeKeys": otks,
+            "fallbackKey": fallback,
+            "algorithm": "m.olm.v1"
+        }).to_string();
+        let signature = account.sign(payload.as_bytes()).to_base64();
+        let result_json = serde_json::json!({
+            "signedPayload": payload,
+            "signature": signature
+        }).to_string();
+        jstr(env, result_json)
+    }).resolve::<ThrowRuntimeExAndDefault>()
+}
