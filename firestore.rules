@@ -680,6 +680,9 @@ service cloud.firestore {
           && privateChatIsUnblocked(
             get(/databases/$(database)/documents/chats/$(chatId)).data.members
           )
+          // Legacy plaintext schema must never accept records marked E2EE.
+          // Encrypted records are admitted only by the strict additive rule below.
+          && request.resource.data.get('e2ee', false) != true
           && request.resource.data.senderId is string
           && request.resource.data.text is string
           && request.resource.data.imageUrl is string
