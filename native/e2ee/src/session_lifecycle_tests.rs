@@ -79,10 +79,14 @@ fn session_pickle_rejects_wrong_local_key() {
 #[test]
 fn identity_signature_verifies_exact_bundle_bytes_and_rejects_tampering() {
     let account = Account::new();
-    let payload = br#"{"algorithm":"m.olm.v1","curve25519":"fixture","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
+    let payload = br#"{"algorithm":"m.olm.v1","ownerUid":"firebase-user-123","deviceId":"khahish-device-01","curve25519":"fixture","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
     let signature = account.sign(payload);
     let identity = account.identity_keys();
     assert!(identity.ed25519.verify(payload, &signature).is_ok());
-    let changed = br#"{"algorithm":"m.olm.v1","curve25519":"changed","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
+    let changed = br#"{"algorithm":"m.olm.v1","ownerUid":"firebase-user-123","deviceId":"khahish-device-01","curve25519":"changed","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
     assert!(identity.ed25519.verify(changed, &signature).is_err());
+    let changed_owner = br#"{"algorithm":"m.olm.v1","ownerUid":"other-user","deviceId":"khahish-device-01","curve25519":"fixture","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
+    assert!(identity.ed25519.verify(changed_owner, &signature).is_err());
+    let changed_device = br#"{"algorithm":"m.olm.v1","ownerUid":"firebase-user-123","deviceId":"different-device","curve25519":"fixture","ed25519":"fixture","oneTimeKeys":[],"fallbackKey":null}"#;
+    assert!(identity.ed25519.verify(changed_device, &signature).is_err());
 }
