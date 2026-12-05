@@ -166,7 +166,7 @@ class E2eeIncomingMessageProcessor(
 }
 
 /** Returns Olm's authenticated wire type (0=pre-key, 1=ratchet); rejects unknown types. */
-internal fun E2eeMessageEnvelope.messageKind(): Int {
+fun E2eeMessageEnvelope.messageKind(): Int {
     val type = JSONObject(olmMessageJson).optInt("type", -1)
     require(type == 0 || type == 1) { "Unsupported Olm message type" }
     return type
