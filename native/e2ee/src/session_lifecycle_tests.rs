@@ -21,7 +21,10 @@ fn two_accounts_establish_olm_and_resume_ratchet_after_pickle_restore() {
         .expect("Alice creates outbound Olm session");
 
     let first = alice_session.encrypt("phase-one handshake").expect("encrypt");
-    let prekey = match first {
+    // Exercise the same serde envelope transport will persist; do not invent a custom cipher format.
+    let wire_json = serde_json::to_string(&first).expect("Olm message serializes");
+    let received: OlmMessage = serde_json::from_str(&wire_json).expect("Olm message deserializes");
+    let prekey = match received {
         OlmMessage::PreKey(message) => message,
         OlmMessage::Normal(_) => panic!("initial Olm message must be a pre-key message"),
     };
