@@ -344,6 +344,7 @@ test("ciphertext-only Olm messages are allowed while plaintext fields are reject
   await seed("chats/alice_bob", {
     members: ["alice", "bob"],
     isGroup: false,
+    e2eeEnabled: true,
     lastMessage: "",
     lastMessageAt: 0,
     updatedAt: Date.now()
@@ -379,6 +380,18 @@ test("ciphertext-only Olm messages are allowed while plaintext fields are reject
   };
 
   await assertSucceeds(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-valid"), encrypted));
+
+  // Once a chat opts into E2EE, even a legacy-shaped plaintext record is denied.
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/legacy-plaintext-in-e2ee-chat"), {
+    senderId: "alice",
+    text: "must never enter the E2EE chat in plaintext",
+    imageUrl: "",
+    mediaType: "text",
+    timestamp: Date.now(),
+    deliveredTo: [],
+    readBy: ["alice"]
+  }));
+
   await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-plaintext"), {
     ...encrypted, text: "plaintext must not be stored"
   }));
