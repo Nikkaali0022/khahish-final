@@ -106,12 +106,17 @@ class E2eeIncomingMessageProcessor(
         authenticatedRecipientUid: String,
         currentDeviceId: String,
         authenticatedSenderUid: String,
+        authenticatedSenderDeviceId: String,
         senderCurve25519: String,
         envelope: E2eeMessageEnvelope
     ): String {
         require(authenticatedRecipientUid.isNotBlank()) { "Missing authenticated recipient" }
         require(authenticatedSenderUid.isNotBlank() && authenticatedSenderUid != authenticatedRecipientUid) {
             "Invalid authenticated sender"
+        }
+        require(authenticatedSenderDeviceId.matches(DEVICE_ID_PATTERN) &&
+            authenticatedSenderDeviceId == envelope.senderDeviceId) {
+            "Encrypted message sender device does not match authenticated sender"
         }
         require(currentDeviceId == envelope.recipientDeviceId) {
             "Encrypted message targets another device"
@@ -132,6 +137,7 @@ class E2eeIncomingMessageProcessor(
     private companion object {
         const val PREKEY_MESSAGE = 0
         private val CURVE_KEY_PATTERN = Regex("^[A-Za-z0-9+/]{43}=$")
+        private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,80}$")
     }
 }
 
