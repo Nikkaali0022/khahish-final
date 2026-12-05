@@ -99,6 +99,7 @@ import com.khahish.app.crypto.E2eeIdentityTrustStore
 import com.khahish.app.crypto.E2eeIncomingMessageProcessor
 import com.khahish.app.crypto.E2eeFirestoreIncomingMessageRepository
 import com.khahish.app.crypto.E2eePendingMessageUploader
+import com.khahish.app.crypto.E2eeOutgoingMessageRepository
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -5787,10 +5788,25 @@ private fun sendChatMessage(
 
     fun sendUsingCachedSettings(chatSnapshot: com.google.firebase.firestore.DocumentSnapshot?) {
         fun sendNow() {
-            // Never let the legacy plaintext writer act as a fallback for a chat explicitly marked E2EE.
+            // E2EE-enabled chats must use the ciphertext-only repository; never fall back to plaintext.
             if (chatSnapshot?.getBoolean("e2eeEnabled") == true) {
-                completeOnce()
-                showToast(context, "Encrypted chat: plaintext sending is blocked. Please retry when secure sending is available.")
+                val members = chatSnapshot.get("members") as? List<*> ?: emptyList<Any>()
+                val recipientUid = members.filterIsInstance<String>().firstOrNull { it != senderId }.orEmpty()
+                if (mediaType != "text" || replyToMessageId.isNotBlank() || recipientUid.isBlank()) {
+                    completeOnce()
+                    showToast(context, "This encrypted chat currently supports text messages without reply excerpts.")
+                    return
+                }
+                E2eeOutgoingMessageRepository(context)
+                    .sendText(chatRef.id, recipientUid, messageText)
+                    .addOnSuccessListener {
+                        completeOnce()
+                        showToast(context, "Encrypted message sent securely")
+                    }
+                    .addOnFailureListener { error ->
+                        completeOnce()
+                        showToast(context, "Encrypted message remains queued for retry: ${error.message}")
+                    }
                 return
             }
             val duration = chatSnapshot?.getLong("disappearingDurationMs") ?: 0L
