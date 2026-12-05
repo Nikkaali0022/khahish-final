@@ -5012,11 +5012,9 @@ fun ConversationScreen(
     }
 
     if (showSecurityCodeInfo) {
-        AlertDialog(
-            onDismissRequest = { showSecurityCodeInfo = false },
-            title = { Text("Verify security code") },
-            text = { Text("Security-code verification will become available when end-to-end encryption is enabled for Khahish chats. No unverified code is shown here.") },
-            confirmButton = { TextButton(onClick = { showSecurityCodeInfo = false }) { Text("OK") } }
+        E2eeIdentityVerificationDialog(
+            ownerUid = chat.peerUid,
+            onDismiss = { showSecurityCodeInfo = false }
         )
     }
     if (showPeerPicture && peerPhotoUrl.isNotBlank()) Dialog(onDismissRequest = { showPeerPicture = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
