@@ -3001,6 +3001,7 @@ fun ConversationScreen(
     var text by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(listOf<MessageItem>()) }
     var decryptedE2eeMessages by remember(chat.id) { mutableStateOf(emptyMap<String, String>()) }
+    var e2eeProcessingMessageIds by remember(chat.id) { mutableStateOf(emptySet<String>()) }
     val localE2eeDeviceId = remember(currentUserId) {
         E2eeDeviceIdStore(context).getOrCreate(currentUserId)
     }
@@ -3533,19 +3534,28 @@ fun ConversationScreen(
                 // The account store persists the receive ratchet and local inbox atomically;
                 // repeated Firestore snapshots therefore cannot consume a ratchet twice.
                 snapshot.documents.filter { it.getBoolean("e2ee") == true }.forEach { encryptedDoc ->
-                    if (encryptedDoc.id !in decryptedE2eeMessages) {
-                        incomingE2eeRepository.decryptIfEncrypted(
-                            chat = chatRef.get().result ?: return@forEach,
-                            message = encryptedDoc,
-                            currentDeviceId = localE2eeDeviceId
-                        ).addOnSuccessListener { decrypted ->
-                            if (decrypted != null && decrypted.chatId == chat.id &&
-                                FirebaseAuth.getInstance().currentUser?.uid == currentUserId) {
-                                decryptedE2eeMessages = decryptedE2eeMessages +
-                                    (decrypted.messageId to decrypted.plaintext)
+                    if (encryptedDoc.id !in decryptedE2eeMessages &&
+                        encryptedDoc.id !in e2eeProcessingMessageIds) {
+                        e2eeProcessingMessageIds = e2eeProcessingMessageIds + encryptedDoc.id
+                        chatRef.get().addOnSuccessListener { chatSnapshot ->
+                            incomingE2eeRepository.decryptIfEncrypted(
+                                chat = chatSnapshot,
+                                message = encryptedDoc,
+                                currentDeviceId = localE2eeDeviceId
+                            ).addOnSuccessListener { decrypted ->
+                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                if (decrypted != null && decrypted.chatId == chat.id &&
+                                    FirebaseAuth.getInstance().currentUser?.uid == currentUserId) {
+                                    decryptedE2eeMessages = decryptedE2eeMessages +
+                                        (decrypted.messageId to decrypted.plaintext)
+                                }
+                            }.addOnFailureListener { failure ->
+                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                Log.w("KhahishE2EE", "Incoming encrypted message blocked: ${encryptedDoc.id}", failure)
                             }
                         }.addOnFailureListener { failure ->
-                            Log.w("KhahishE2EE", "Incoming encrypted message blocked: ${encryptedDoc.id}", failure)
+                            e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                            Log.w("KhahishE2EE", "Could not validate encrypted chat membership: ${encryptedDoc.id}", failure)
                         }
                     }
                 }
