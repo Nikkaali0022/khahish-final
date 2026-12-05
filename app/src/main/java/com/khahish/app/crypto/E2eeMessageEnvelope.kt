@@ -49,6 +49,21 @@ data class E2eeMessageEnvelope(
     )
 
     companion object {
+        /**
+         * Converts the exact ratchet output into the validated wire envelope.
+         * This helper intentionally accepts no plaintext, reply text, or preview.
+         */
+        fun fromEncryptedText(
+            senderDeviceId: String,
+            recipientDeviceId: String,
+            encrypted: KhahishOlmAccountStore.EncryptedText
+        ): E2eeMessageEnvelope = E2eeMessageEnvelope(
+            senderDeviceId = senderDeviceId,
+            recipientDeviceId = recipientDeviceId,
+            sessionId = encrypted.sessionId,
+            olmMessageJson = encrypted.olmEnvelopeJson
+        )
+
         /** Strict decoder; encrypted records must never carry plaintext body or reply excerpts. */
         fun fromFirestoreFields(fields: Map<String, Any?>): E2eeMessageEnvelope {
             check(fields["e2ee"] == true) { "Message is not explicitly marked encrypted" }
