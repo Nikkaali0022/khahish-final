@@ -61,13 +61,6 @@ class E2eePendingMessageUploader(
             val documentId = "${pending.messageId}_${envelope.recipientDeviceId}"
             chatRef.collection("messages").document(documentId)
         }
-        val recipientDeviceRefs = pending.envelopes.map { envelope ->
-            firestore.collection("users").document(
-                // The recipient UID is resolved from chat membership in the transaction.
-                "pending-recipient-resolution"
-            ).collection("e2eeDevices").document(envelope.recipientDeviceId)
-        }
-
         return firestore.runTransaction { transaction ->
             val chat = transaction.get(chatRef)
             check(chat.exists()) { "Encrypted message chat no longer exists" }
@@ -89,7 +82,7 @@ class E2eePendingMessageUploader(
                 firestore.collection("users").document(recipientUid)
                     .collection("e2eeDevices").document(envelope.recipientDeviceId)
             }
-            val recipientSnapshots = resolvedRecipientRefs.map(transaction::get)
+            val recipientSnapshots = resolvedRecipientRefs.map { ref -> transaction.get(ref) }
             recipientSnapshots.forEachIndexed { index, snapshot ->
                 val expectedId = pending.envelopes[index].recipientDeviceId
                 check(snapshot.exists()
@@ -99,7 +92,7 @@ class E2eePendingMessageUploader(
                 }
             }
 
-            val existingMessages = messageRefs.map(transaction::get)
+            val existingMessages = messageRefs.map { ref -> transaction.get(ref) }
             existingMessages.forEachIndexed { index, existing ->
                 if (existing.exists()) {
                     val envelope = pending.envelopes[index]
