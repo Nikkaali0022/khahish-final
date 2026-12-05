@@ -74,6 +74,31 @@ class KhahishOlmAccountStore(
     }
 
 
+    data class OneTimeKeyPool(val storedCount: Int, val unpublishedCount: Int)
+
+    /**
+     * Replenishes the locally retained Olm OTK pool before publishing the signed
+     * directory bundle. The account pickle is durably saved first, so a failed
+     * network upload can safely retry with the same generated public keys.
+     */
+    @Synchronized
+    fun ensureOneTimeKeyPool(accountScope: String, targetCount: Int = 8): OneTimeKeyPool {
+        validateScope(accountScope)
+        require(targetCount in 1..100) { "Invalid one-time-key pool target" }
+        val bundle = readAccountBundle(accountScope)
+        val result = JSONObject(NativeE2eeBridge.nativeEnsureOneTimeKeys(
+            bundle.getString("pickle"), bundle.getString("pickleKey"), targetCount
+        ))
+        bundle.put("pickle", result.getString("pickle"))
+        persistAccountBundle(accountScope, bundle)
+        val stored = result.getInt("storedCount")
+        val unpublished = result.getInt("unpublishedCount")
+        check(stored >= targetCount && unpublished <= stored) {
+            "Native Olm account returned an inconsistent OTK pool"
+        }
+        return OneTimeKeyPool(stored, unpublished)
+    }
+
     /** Public, identity-signed bundle for authenticated directory publication; private keys never leave the encrypted account pickle. */
     @Synchronized
     fun exportSignedPublicKeyBundle(accountScope: String, deviceId: String): String {
