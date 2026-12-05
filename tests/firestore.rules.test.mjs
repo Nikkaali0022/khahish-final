@@ -17,7 +17,8 @@ import {
   arrayUnion,
   deleteField,
   query,
-  where
+  where,
+  serverTimestamp
 } from "firebase/firestore";
 
 const projectId = "demo-khahish-rules";
@@ -377,6 +378,60 @@ test("ciphertext-only Olm messages are allowed while plaintext fields are reject
   await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-invalid-version"), {
     ...encrypted, e2eeVersion: 42
   }));
+});
+
+
+test("Olm OTK claims are restricted to members of the target one-to-one chat", async () => {
+  await seed("chats/alice_bob", {
+    members: ["alice", "bob"],
+    isGroup: false,
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+  await seed("chats/alice_carol", {
+    members: ["alice", "carol"],
+    isGroup: false,
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+  await seed("users/bob/e2eeDevices/bob_device01", {
+    deviceId: "bob_device01",
+    protocol: "m.olm.v1",
+    signedPayload: "signed payload",
+    signature: "x".repeat(88),
+    identityFingerprint: "a".repeat(64),
+    createdAt: new Date(),
+    updatedAt: new Date()
+  });
+
+  const claimData = {
+    ownerUid: "bob",
+    deviceId: "bob_device01",
+    keyId: "b".repeat(64),
+    claimantUid: "alice",
+    chatId: "alice_bob",
+    createdAt: serverTimestamp()
+  };
+  const claimPath = "users/bob/e2eeDevices/bob_device01/oneTimeKeyClaims/";
+  await assertSucceeds(setDoc(doc(db("alice"), claimPath + claimData.keyId), claimData));
+
+  const otherChatClaim = {
+    ...claimData,
+    keyId: "c".repeat(64),
+    chatId: "alice_carol",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + otherChatClaim.keyId), otherChatClaim));
+
+  const outsiderClaim = {
+    ...claimData,
+    keyId: "d".repeat(64),
+    claimantUid: "carol",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + outsiderClaim.keyId), outsiderClaim));
 });
 
 test("messages cannot be created while impersonating another chat member", async () => {
