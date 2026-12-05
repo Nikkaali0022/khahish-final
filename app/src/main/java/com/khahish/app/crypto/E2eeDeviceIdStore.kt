@@ -2,6 +2,7 @@ package com.khahish.app.crypto
 
 import android.content.Context
 import android.util.Base64
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
@@ -51,8 +52,9 @@ class E2eeDeviceIdStore(
         }
     }
 
-    private fun preferenceKey(uid: String): String = "device_" + uid.hashCode().toUInt().toString(16) +
-        "_" + uid.length
+    private fun preferenceKey(uid: String): String = "device_" + MessageDigest.getInstance("SHA-256")
+        .digest(uid.toByteArray(Charsets.UTF_8))
+        .joinToString("") { byte -> "%02x".format(byte) }
 
     private companion object {
         val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,80}$")
