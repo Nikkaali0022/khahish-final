@@ -2,6 +2,14 @@
 
 Status: protocol foundation in progress. **End-to-end encryption is not active in Khahish yet.** This document is not a claim that messages are encrypted.
 
+## Native protocol adapter progress (not yet enabled)
+
+- Pinned vodozemac Olm account creation/restoration and encrypted account pickle.
+- Android Keystore-wrapped local account bundle and per-session pickle persistence, scoped with authenticated associated data; deleting the account removes indexed session records and their Keystore aliases.
+- JNI operations now create an outbound Olm pre-key message, accept an inbound pre-key message (including local OTK consumption), and decrypt an established-session message. The native adapter returns the advanced session pickle; Android storage commits it before returning plaintext/ciphertext to its caller.
+- Host tests cover two-party Olm handshake, canonical serde envelope roundtrip, reply decryption, encrypted session-pickle restoration/ratchet continuity, and wrong-pickle-key rejection.
+- The app's current send/listener/Firestore schema is still plaintext and is **not connected** to these adapter methods. No key directory, signed bundle publication/validation, one-time-key transaction, identity-change UX, E2EE-aware preview/push/search or strict ciphertext Firestore rules are in place yet. Therefore E2EE remains disabled and this branch is not ready to merge.
+
 ## Existing groundwork inspected
 
 - Android app: Kotlin, Compose, Firebase Authentication, Cloud Firestore; minSdk 24, Java/Kotlin 17.
