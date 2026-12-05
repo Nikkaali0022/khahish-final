@@ -118,3 +118,8 @@ This phase is **not active** until all of the following are implemented in the a
 - CI includes native compilation and protocol adapter tests; two real accounts exchange ciphertext, including offline/retry and tamper cases.
 
 A native protocol bridge, key directory and passing foundation CI are **not** E2EE activation. Actual chat send/receive integration, trust/OTK handling and privacy leak audits remain blocking. Keep the feature disabled and do not change the stable branch or claim encrypted delivery.
+
+
+## First-contact coordinator implementation
+
+`E2eeFirstContactCoordinator.encryptInitialMessage()` now provides a fail-closed coordinator for the initial Olm PreKey message. It requires the current Firebase UID to match the local Olm account scope, rejects self-chat, checks that the recipient fingerprint is already pinned as `TRUSTED` (first-contact and changed-key states both block), atomically claims the exact signed OTK, then creates and durably persists the sender session before returning its ciphertext. The coordinator does not perform first-contact UI verification; the UI must display and explicitly pin the fingerprint first. It also does not yet connect to `sendChatMessage()` or the listener, and the caller must persist/retry the exact same envelope rather than bootstrap a new session for a retry. This milestone is protocol plumbing only; E2EE remains inactive until full chat-flow integration and privacy/rules/device gates pass.
