@@ -416,6 +416,31 @@ test("Olm OTK claims are restricted to members of the target one-to-one chat", a
   };
   const claimPath = "users/bob/e2eeDevices/bob_device01/oneTimeKeyClaims/";
   await assertSucceeds(setDoc(doc(db("alice"), claimPath + claimData.keyId), claimData));
+  // Reservation is single-use, even for the same authenticated sender/chat.
+  await assertFails(setDoc(doc(db("alice"), claimPath + claimData.keyId), claimData));
+
+  await seed("chats/alice_group_otk", {
+    members: ["alice", "bob", "carol"],
+    isGroup: true,
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+  const groupClaim = {
+    ...claimData,
+    keyId: "e".repeat(64),
+    chatId: "alice_group_otk",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + groupClaim.keyId), groupClaim));
+
+  const absentChatClaim = {
+    ...claimData,
+    keyId: "f".repeat(64),
+    chatId: "missing_chat",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + absentChatClaim.keyId), absentChatClaim));
 
   const otherChatClaim = {
     ...claimData,
