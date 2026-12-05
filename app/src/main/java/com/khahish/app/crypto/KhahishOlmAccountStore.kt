@@ -191,8 +191,15 @@ class KhahishOlmAccountStore(
         val result = JSONObject(NativeE2eeBridge.nativeDecryptOlmMessage(
             session, bundle.getString("pickleKey"), olmEnvelopeJson
         ))
+        check(result.getString("sessionId") == sessionId) {
+            "Native Olm ratchet returned a different session ID"
+        }
+        val plaintext = result.getString("plaintext")
+        require(plaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024) {
+            "Decrypted Olm payload exceeds the supported text size"
+        }
         saveSession(accountScope, sessionId, result.getString("sessionPickle"))
-        return result.getString("plaintext")
+        return plaintext
     }
 
     private fun readAccountBundle(scope: String): JSONObject {
