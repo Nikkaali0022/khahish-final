@@ -5,6 +5,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import java.security.MessageDigest
 
 /**
  * Publishes only the authenticated user's public Olm device material.
@@ -55,11 +56,11 @@ class E2eeDeviceDirectory(
                 check(existing.getString("protocol") == PROTOCOL) {
                     "Stored E2EE protocol is not supported"
                 }
-                // Keep the currently published signed OTK bundle stable on normal
-                // app relaunch/login. Refresh/replenishment needs its own verified
-                // server-key-count lifecycle; blindly replacing this record can
-                // invalidate still-unclaimed keys.
-                false
+                // A matching payload means a prior upload may have succeeded
+                // just before the local "published" acknowledgement was interrupted.
+                // Re-acknowledging is safe and makes publication crash-recoverable.
+                existing.getString("signedPayload") == verified.signedPayload
+                    && existing.getString("signature") == verified.signature
             } else {
                 val data = hashMapOf<String, Any>(
                     "deviceId" to deviceId,
@@ -73,13 +74,89 @@ class E2eeDeviceDirectory(
                 transaction.set(document, data, SetOptions.merge())
                 true
             }
-        }.onSuccessTask { newlyPublished ->
-            // Only acknowledge keys included in the newly committed directory
-            // bundle; existing records are deliberately left unchanged.
-            if (newlyPublished) accountStore.markOneTimeKeysPublished(accountScope)
-            com.google.android.gms.tasks.Tasks.forResult<Void>(null)
+        }.onSuccessTask { localBundleIsPublished ->
+            if (localBundleIsPublished) {
+                accountStore.markOneTimeKeysPublished(accountScope)
+                com.google.android.gms.tasks.Tasks.forResult<Void>(null)
+            } else {
+                refreshPublishedKeysIfExhausted(accountStore, accountScope, uid, deviceId, verified)
+                    .onSuccessTask { refreshed ->
+                        if (refreshed) accountStore.markOneTimeKeysPublished(accountScope)
+                        com.google.android.gms.tasks.Tasks.forResult<Void>(null)
+                    }
+            }
         }
     }
+
+    /**
+     * Replenish only after every OTK in the currently published signed bundle
+     * has an atomic claim reservation. The directory document is read in the
+     * same transaction as every claim record, so concurrent claim attempts
+     * serialize against bundle rotation and cannot reserve a retired key.
+     */
+    private fun refreshPublishedKeysIfExhausted(
+        accountStore: KhahishOlmAccountStore,
+        accountScope: String,
+        uid: String,
+        deviceId: String,
+        expectedIdentity: SignedOlmKeyBundle.Verified
+    ): Task<Boolean> {
+        accountStore.ensureOneTimeKeyPool(accountScope)
+        val replacement = SignedOlmKeyBundle.verify(
+            accountStore.exportSignedPublicKeyBundle(accountScope, deviceId),
+            uid,
+            deviceId
+        )
+        check(replacement.identityFingerprint == expectedIdentity.identityFingerprint) {
+            "Local E2EE identity changed during OTK replenishment"
+        }
+        val deviceRef = firestore.collection("users").document(uid)
+            .collection("e2eeDevices").document(deviceId)
+        val claims = deviceRef.collection("oneTimeKeyClaims")
+
+        return firestore.runTransaction { transaction ->
+            val current = transaction.get(deviceRef)
+            check(current.exists()) { "Published E2EE device disappeared during replenishment" }
+            check(current.getString("identityFingerprint") == expectedIdentity.identityFingerprint
+                && current.getString("protocol") == PROTOCOL) {
+                "Published E2EE identity changed during OTK replenishment"
+            }
+            val payload = current.getString("signedPayload")
+                ?: throw IllegalStateException("Published signed key payload is missing")
+            val signature = current.getString("signature")
+                ?: throw IllegalStateException("Published key signature is missing")
+            val oldBundle = SignedOlmKeyBundle.verify(
+                org.json.JSONObject().put("signedPayload", payload).put("signature", signature).toString(),
+                uid,
+                deviceId
+            )
+            check(oldBundle.identityFingerprint == expectedIdentity.identityFingerprint) {
+                "Published E2EE identity changed during OTK replenishment"
+            }
+
+            // Read every claim before writing. OTKs remain available to a sender
+            // until reserved; replacing the bundle early would strand a sender
+            // holding an otherwise valid, unclaimed signed key.
+            val allOldKeysClaimed = oldBundle.oneTimeKeys.map { key ->
+                transaction.get(claims.document(sha256Hex(key))).exists()
+            }.all { it }
+            if (!allOldKeysClaimed) {
+                false
+            } else {
+                transaction.update(deviceRef, mapOf(
+                    "signedPayload" to replacement.signedPayload,
+                    "signature" to replacement.signature,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ))
+                true
+            }
+        }
+    }
+
+    private fun sha256Hex(value: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     /**
      * Fetches and cryptographically validates a device bundle, including its
