@@ -229,7 +229,8 @@ data class MessageItem(
     val localPreviewUri: String = "",
     val uploadUri: String = "",
     val uploadFailed: Boolean = false,
-    val deleteLocalFileAfterUpload: Boolean = false
+    val deleteLocalFileAfterUpload: Boolean = false,
+    val isEncrypted: Boolean = false
 )
 
 private fun privateChatId(uid1: String, uid2: String): String =
@@ -3580,6 +3581,7 @@ fun ConversationScreen(
                     val isEncrypted = doc.getBoolean("e2ee") == true
                     MessageItem(
                         id = doc.id,
+                        isEncrypted = isEncrypted,
                         senderId = doc.getString("senderId") ?: "",
                         text = if (isEncrypted) decryptedE2eeMessages[doc.id] ?: "Encrypted message" else doc.getString("text") ?: "",
                         imageUrl = if (isEncrypted) "" else doc.getString("imageUrl") ?: "",
@@ -3720,7 +3722,10 @@ fun ConversationScreen(
                 IconButton(onClick = { showDeleteOptions = true }) {
                     Icon(Icons.Default.DeleteOutline, "Delete")
                 }
-                IconButton(onClick = { showForwardDialog = true }) {
+                IconButton(
+                    enabled = selectedMessageIds.isNotEmpty() && messages.none { it.id in selectedMessageIds && it.isEncrypted },
+                    onClick = { showForwardDialog = true }
+                ) {
                     Icon(Icons.Default.Forward, "Forward")
                 }
                 Box {
@@ -3740,7 +3745,7 @@ fun ConversationScreen(
                                 selectedOne?.let { item ->
                                     chatRef.update(mapOf(
                                         "pinnedMessageId" to item.id,
-                                        "pinnedMessageText" to item.text.ifBlank { item.mediaType.replaceFirstChar { ch -> ch.uppercase() } },
+                                        "pinnedMessageText" to if (item.isEncrypted) "Encrypted message" else item.text.ifBlank { item.mediaType.replaceFirstChar { ch -> ch.uppercase() } },
                                         "pinnedBy" to currentUserId,
                                         "pinnedAt" to System.currentTimeMillis()
                                     )).addOnSuccessListener {
@@ -3753,7 +3758,7 @@ fun ConversationScreen(
                         DropdownMenuItem(
                             text = { Text("Edit") },
                             leadingIcon = { Icon(Icons.Default.Edit, null) },
-                            enabled = selectedMessageIds.size == 1 && selectedOne?.senderId == currentUserId &&
+                            enabled = selectedMessageIds.size == 1 && selectedOne?.isEncrypted != true && selectedOne?.senderId == currentUserId &&
                                 selectedOne?.mediaType == "text" &&
                                 (System.currentTimeMillis() - (selectedOne?.timestamp ?: 0L) <= 15 * 60 * 1000L),
                             onClick = {
@@ -4697,6 +4702,11 @@ fun ConversationScreen(
                                             forwarding = true
                                             val targetRef = db.collection("chats").document(privateChatId(currentUserId, target.uid))
                                             targetRef.get().addOnSuccessListener { existing ->
+                                                if (messages.any { it.id in selectedMessageIds && it.isEncrypted }) {
+                                                    forwarding = false
+                                                    showToast(context, "Encrypted messages cannot be forwarded until secure re-encryption is available.")
+                                                    return@TextButton
+                                                }
                                                 if (!existing.exists()) {
                                                     forwarding = false
                                                     showToast(context, "Send a message request and wait for acceptance before forwarding.")
@@ -4912,7 +4922,9 @@ fun ConversationScreen(
                 TextButton(onClick = {
                     val target = editTarget ?: return@TextButton
                     val updated = editText.trim()
-                    if (updated.isBlank()) {
+                    if (target.isEncrypted) {
+                        showToast(context, "Encrypted messages cannot be edited in this version.")
+                    } else if (updated.isBlank()) {
                         showToast(context, "Message cannot be empty.")
                     } else if (System.currentTimeMillis() - target.timestamp > 15 * 60 * 1000L) {
                         showToast(context, "The 15-minute edit window has expired.")
@@ -4955,7 +4967,7 @@ fun ConversationScreen(
                             DropdownMenuItem(
                                 text = { Text("Edit") },
                                 leadingIcon = { Icon(Icons.Default.Edit, null) },
-                                enabled = target.senderId == currentUserId &&
+                                enabled = !target.isEncrypted && target.senderId == currentUserId &&
                                     target.mediaType == "text" &&
                                     target.text.isNotBlank() &&
                                     System.currentTimeMillis() - target.timestamp <= 15 * 60 * 1000L,
@@ -4969,6 +4981,7 @@ fun ConversationScreen(
                             DropdownMenuItem(
                                 text = { Text("Forward") },
                                 leadingIcon = { Icon(Icons.Default.Forward, null) },
+                                enabled = !target.isEncrypted,
                                 onClick = {
                                     selectedMessageIds = setOf(target.id)
                                     reactionTarget = null
