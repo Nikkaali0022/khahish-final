@@ -32,7 +32,8 @@ class E2eePendingMessageStoreInstrumentedTest {
             chatId = "chat-account-a",
             createdAtMillis = 123456789L,
             envelopes = listOf(envelope),
-            localPlaintext = "sender-only local message copy"
+            localPlaintext = "sender-only local message copy",
+            expiresAtMillis = 123456999L
         )
         val store = E2eePendingMessageStore(context, prefsName)
 

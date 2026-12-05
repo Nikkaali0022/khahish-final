@@ -207,7 +207,8 @@ class KhahishOlmAccountStore(
         recipientDeviceId: String,
         messageId: String,
         chatId: String,
-        createdAtMillis: Long
+        createdAtMillis: Long,
+        expiresAtMillis: Long? = null
     ): EncryptedText {
         validateScope(accountScope)
         require(sessionId.isNotBlank() && sessionId.length <= 256) { "Invalid Olm session ID" }
@@ -232,7 +233,8 @@ class KhahishOlmAccountStore(
             chatId = chatId,
             createdAtMillis = createdAtMillis,
             envelopes = listOf(envelope),
-            localPlaintext = plaintext
+            localPlaintext = plaintext,
+            expiresAtMillis = expiresAtMillis
         )
         saveSession(
             accountScope,

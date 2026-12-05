@@ -190,6 +190,7 @@ class E2eePendingMessageUploader(
                         "readBy" to listOf(senderUid)
                     )
                     fields.putAll(envelope.toFirestoreFields())
+                    pending.expiresAtMillis?.let { fields["expiresAt"] = it }
                     transaction.set(messageRefs[index], fields)
                 }
             }

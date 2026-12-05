@@ -105,7 +105,8 @@ class E2eeOutgoingMessageRepository(
     fun sendText(
         chatId: String,
         recipientUid: String,
-        plaintext: String
+        plaintext: String,
+        expiresAtMillis: Long? = null
     ): Task<SendResult> {
         val senderUid = auth.currentUser?.uid
             ?: throw IllegalStateException("Sign in before sending encrypted messages")
@@ -115,6 +116,9 @@ class E2eeOutgoingMessageRepository(
         }
         require(plaintext.isNotEmpty() && plaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024) {
             "Encrypted text must contain 1..65536 UTF-8 bytes"
+        }
+        require(expiresAtMillis == null || expiresAtMillis > System.currentTimeMillis()) {
+            "Encrypted message expiry must be in the future"
         }
 
         val chatRef = firestore.collection("chats").document(chatId)
@@ -177,7 +181,8 @@ class E2eeOutgoingMessageRepository(
                                         messageId = messageId,
                                         chatId = chatId,
                                         createdAtMillis = sentAt,
-                                        plaintext = plaintext
+                                        plaintext = plaintext,
+                                        expiresAtMillis = expiresAtMillis
                                     )
                                     uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
                                         uploaded.getResult(Exception::class.java)

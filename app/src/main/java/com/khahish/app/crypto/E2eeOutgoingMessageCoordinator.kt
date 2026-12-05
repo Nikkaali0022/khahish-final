@@ -65,7 +65,8 @@ class E2eeOutgoingMessageCoordinator(
         messageId: String,
         chatId: String,
         createdAtMillis: Long,
-        plaintext: String
+        plaintext: String,
+        expiresAtMillis: Long? = null
     ): Task<E2eeMessageEnvelope> {
         val senderUid = requireAuthenticatedSender(accountScope, senderDeviceId)
         val recipient = SignedOlmKeyBundle.revalidateSnapshot(recipientSnapshot)
@@ -78,7 +79,8 @@ class E2eeOutgoingMessageCoordinator(
             plaintext = plaintext,
             senderDeviceId = senderDeviceId,
             pendingMessageId = messageId,
-            createdAtMillis = createdAtMillis
+            createdAtMillis = createdAtMillis,
+            expiresAtMillis = expiresAtMillis
         ).continueWith { completed ->
             val encrypted = completed.getResult(Exception::class.java)
                 ?: throw IllegalStateException("Olm encryption returned no ciphertext")
@@ -186,7 +188,8 @@ class E2eeOutgoingMessageCoordinator(
         messageId: String,
         chatId: String,
         createdAtMillis: Long,
-        plaintext: String
+        plaintext: String,
+        expiresAtMillis: Long? = null
     ): E2eeMessageEnvelope {
         requireAuthenticatedSender(accountScope, senderDeviceId)
         val recipient = SignedOlmKeyBundle.revalidateSnapshot(recipientSnapshot)
@@ -207,7 +210,8 @@ class E2eeOutgoingMessageCoordinator(
             recipientDeviceId = recipient.deviceId,
             messageId = messageId,
             chatId = chatId,
-            createdAtMillis = createdAtMillis
+            createdAtMillis = createdAtMillis,
+            expiresAtMillis = expiresAtMillis
         )
         return E2eeMessageEnvelope.fromEncryptedText(
             senderDeviceId = senderDeviceId,

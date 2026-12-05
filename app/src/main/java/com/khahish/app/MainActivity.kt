@@ -3625,6 +3625,15 @@ fun ConversationScreen(
             .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
 
+                snapshot.documentChanges
+                    .filter {
+                        it.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED &&
+                            it.document.getBoolean("e2ee") == true
+                    }
+                    .forEach { removed ->
+                        localE2eeMessageStore.remove(currentUserId, removed.document.id)
+                    }
+
                 // Decrypt E2EE documents off the legacy plaintext mapping path.
                 // The account store persists the receive ratchet and local inbox atomically;
                 // repeated Firestore snapshots therefore cannot consume a ratchet twice.
@@ -3735,6 +3744,9 @@ fun ConversationScreen(
                 snapshot.documents.forEach { doc ->
                     val expiry = doc.getLong("expiresAt") ?: 0L
                     if (expiry > 0L && expiry <= System.currentTimeMillis()) {
+                        if (doc.getBoolean("e2ee") == true) {
+                            localE2eeMessageStore.remove(currentUserId, doc.id)
+                        }
                         doc.reference.delete()
                     }
                 }
@@ -5935,6 +5947,8 @@ private fun sendChatMessage(
 
     fun sendUsingCachedSettings(chatSnapshot: com.google.firebase.firestore.DocumentSnapshot?) {
         fun sendNow() {
+            val duration = chatSnapshot?.getLong("disappearingDurationMs") ?: 0L
+            val expiresAtMillis = if (duration > 0L) now + duration else null
             // E2EE-enabled chats must use the ciphertext-only repository; never fall back to plaintext.
             if (chatSnapshot?.getBoolean("e2eeEnabled") == true) {
                 val members = chatSnapshot.get("members") as? List<*> ?: emptyList<Any>()
@@ -5946,7 +5960,12 @@ private fun sendChatMessage(
                 }
                 val e2eeRepository = E2eeOutgoingMessageRepository(context)
                 fun sendAfterTrustConfirmation() {
-                    e2eeRepository.sendText(chatRef.id, recipientUid, messageText)
+                    e2eeRepository.sendText(
+                        chatRef.id,
+                        recipientUid,
+                        messageText,
+                        expiresAtMillis = expiresAtMillis
+                    )
                         .addOnSuccessListener {
                             onEncryptedSuccess()
                             completeOnce()
@@ -6021,7 +6040,6 @@ private fun sendChatMessage(
                     }
                 return
             }
-            val duration = chatSnapshot?.getLong("disappearingDurationMs") ?: 0L
             val data = hashMapOf<String, Any>(
                 "senderId" to senderId,
                 "text" to messageText,

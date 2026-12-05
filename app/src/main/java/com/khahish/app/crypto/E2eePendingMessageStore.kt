@@ -25,7 +25,8 @@ class E2eePendingMessageStore(
         val chatId: String,
         val createdAtMillis: Long,
         val envelopes: List<E2eeMessageEnvelope>,
-        val localPlaintext: String? = null
+        val localPlaintext: String? = null,
+        val expiresAtMillis: Long? = null
     )
 
     private val appContext = context.applicationContext
@@ -68,6 +69,7 @@ class E2eePendingMessageStore(
             .put("chatId", message.chatId)
             .put("createdAtMillis", message.createdAtMillis)
             .put("localPlaintext", message.localPlaintext ?: JSONObject.NULL)
+            .put("expiresAtMillis", message.expiresAtMillis ?: JSONObject.NULL)
             .put("envelopes", JSONArray().apply {
                 message.envelopes.forEach { envelope ->
                     put(JSONObject()
@@ -128,7 +130,8 @@ class E2eePendingMessageStore(
             chatId = payload.getString("chatId"),
             createdAtMillis = payload.getLong("createdAtMillis"),
             envelopes = envelopes,
-            localPlaintext = if (payload.isNull("localPlaintext")) null else payload.getString("localPlaintext")
+            localPlaintext = if (payload.isNull("localPlaintext")) null else payload.getString("localPlaintext"),
+            expiresAtMillis = if (payload.isNull("expiresAtMillis")) null else payload.getLong("expiresAtMillis")
         )
         check(result.messageId == messageId) { "Pending-message identity mismatch" }
         validateMessage(result)
@@ -176,6 +179,9 @@ class E2eePendingMessageStore(
             (message.localPlaintext.isNotEmpty() &&
                 message.localPlaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024)) {
             "Invalid local-only plaintext cache size"
+        }
+        require(message.expiresAtMillis == null || message.expiresAtMillis > message.createdAtMillis) {
+            "Encrypted message expiry must be later than its creation time"
         }
         require(message.envelopes.map { it.recipientDeviceId }.distinct().size == message.envelopes.size) {
             "Pending message contains duplicate recipient devices"

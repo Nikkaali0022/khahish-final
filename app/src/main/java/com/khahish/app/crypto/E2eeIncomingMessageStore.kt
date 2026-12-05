@@ -118,6 +118,19 @@ class E2eeIncomingMessageStore(
     }
 
     @Synchronized
+    fun remove(accountScope: String, messageId: String): Boolean {
+        validateScope(accountScope)
+        validateMessageId(messageId)
+        val ids = readIds(accountScope)
+        if (messageId !in ids) return false
+        check(preferences.edit()
+            .remove(recordKey(accountScope, messageId))
+            .putString(indexKey(accountScope), JSONArray(ids.filterNot { it == messageId }).toString())
+            .commit()) { "Could not remove local encrypted message copy" }
+        return true
+    }
+
+    @Synchronized
     fun deleteAccountInbox(accountScope: String) {
         validateScope(accountScope)
         val editor = preferences.edit().remove(indexKey(accountScope))

@@ -29,7 +29,8 @@ class E2eeFirstContactCoordinator(
         plaintext: String,
         senderDeviceId: String? = null,
         pendingMessageId: String? = null,
-        createdAtMillis: Long? = null
+        createdAtMillis: Long? = null,
+        expiresAtMillis: Long? = null
     ): Task<KhahishOlmAccountStore.EncryptedText> {
         val senderUid = auth.currentUser?.uid
             ?: throw IllegalStateException("Sign in before starting an encrypted session")
@@ -43,11 +44,12 @@ class E2eeFirstContactCoordinator(
         require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) {
             "Invalid encrypted text size"
         }
-        val enqueueRequested = senderDeviceId != null || pendingMessageId != null || createdAtMillis != null
+        val enqueueRequested = senderDeviceId != null || pendingMessageId != null || createdAtMillis != null || expiresAtMillis != null
         if (enqueueRequested) {
             require(senderDeviceId != null && senderDeviceId.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
             require(pendingMessageId != null && pendingMessageId.matches(Regex("^[A-Za-z0-9_-]{8,128}$")))
             require(createdAtMillis != null && createdAtMillis >= 0)
+            require(expiresAtMillis == null || expiresAtMillis > createdAtMillis)
         }
 
         val trust = trustStore.inspect(
@@ -83,7 +85,8 @@ class E2eeFirstContactCoordinator(
                         chatId = chatId,
                         createdAtMillis = createdAtMillis!!,
                         envelopes = listOf(envelope),
-                        localPlaintext = plaintext
+                        localPlaintext = plaintext,
+                        expiresAtMillis = expiresAtMillis
                     )
                 } else null
             ))
@@ -119,7 +122,7 @@ class E2eeFirstContactCoordinator(
             }
             encryptInitialMessage(
                 accountScope, checked, checked.oneTimeKeys[index], chatId, plaintext,
-                senderDeviceId, pendingMessageId, createdAtMillis
+                senderDeviceId, pendingMessageId, createdAtMillis, expiresAtMillis
             )
                 .addOnSuccessListener { encrypted ->
                     completion.trySetResult(encrypted)
