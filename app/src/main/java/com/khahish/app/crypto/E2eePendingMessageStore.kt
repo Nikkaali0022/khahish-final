@@ -1,6 +1,7 @@
 package com.khahish.app.crypto
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import com.khahish.app.KhahishKeyVault
 import org.json.JSONArray
@@ -63,11 +64,61 @@ class E2eePendingMessageStore(
             .put("ct", Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP))
             .toString()
 
+        val editor = preferences.edit()
+        check(stageEnqueue(editor, accountScope, message)) {
+            "Pending message already exists; refusing to replace ciphertext"
+        }
+        check(editor.commit()) { "Could not durably enqueue encrypted message" }
+        return true
+    }
+
+    /**
+     * Adds an already-encrypted message to a caller-owned SharedPreferences
+     * transaction. The caller must use the same preference file and commit
+     * this editor together with the corresponding updated Olm ratchet pickle.
+     *
+     * This method deliberately does not commit: splitting the two writes
+     * would reintroduce the crash window this API is intended to close.
+     */
+    @Synchronized
+    internal fun stageEnqueue(
+        editor: SharedPreferences.Editor,
+        accountScope: String,
+        message: PendingMessage
+    ): Boolean {
+        validateScope(accountScope)
+        validateMessage(message)
+        val ids = readIds(accountScope)
+        if (message.messageId in ids) return false
+
+        val payload = JSONObject()
+            .put("schema", SCHEMA)
+            .put("messageId", message.messageId)
+            .put("chatId", message.chatId)
+            .put("createdAtMillis", message.createdAtMillis)
+            .put("envelopes", JSONArray().apply {
+                message.envelopes.forEach { envelope ->
+                    put(JSONObject()
+                        .put("senderDeviceId", envelope.senderDeviceId)
+                        .put("recipientDeviceId", envelope.recipientDeviceId)
+                        .put("sessionId", envelope.sessionId)
+                        .put("olmMessageJson", envelope.olmMessageJson))
+                }
+            })
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+        val aad = associatedData(accountScope, message.messageId)
+        val blob = vault.encrypt(keyAlias(accountScope), payload, aad)
+        val encoded = JSONObject()
+            .put("v", blob.version)
+            .put("iv", Base64.encodeToString(blob.iv, Base64.NO_WRAP))
+            .put("ct", Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP))
+            .toString()
+
         val updatedIds = (ids + message.messageId).sorted()
-        check(preferences.edit()
-            .putString(recordKey(accountScope, message.messageId), encoded)
+        editor.putString(recordKey(accountScope, message.messageId), encoded)
             .putString(indexKey(accountScope), JSONArray(updatedIds).toString())
-            .commit()) { "Could not durably enqueue encrypted message" }
         return true
     }
 
