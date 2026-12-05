@@ -308,15 +308,24 @@ service cloud.firestore {
           allow create: if signedIn()
             && keyId.matches('^[a-f0-9]{64}$')
             && request.resource.data.keys().hasOnly([
-              'ownerUid', 'deviceId', 'keyId', 'claimantUid', 'createdAt'
+              'ownerUid', 'deviceId', 'keyId', 'claimantUid', 'chatId', 'createdAt'
             ])
             && request.resource.data.keys().hasAll([
-              'ownerUid', 'deviceId', 'keyId', 'claimantUid', 'createdAt'
+              'ownerUid', 'deviceId', 'keyId', 'claimantUid', 'chatId', 'createdAt'
             ])
             && request.resource.data.ownerUid == uid
             && request.resource.data.deviceId == deviceId
             && request.resource.data.keyId == keyId
             && request.resource.data.claimantUid == request.auth.uid
+            && request.resource.data.chatId is string
+            && request.resource.data.chatId.size() > 0
+            && request.resource.data.chatId.size() <= 128
+            && exists(/databases/$(database)/documents/chats/$(request.resource.data.chatId))
+            && get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.get('isGroup', false) != true
+            && get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members is list
+            && get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members.size() == 2
+            && request.auth.uid in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members
+            && uid in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members
             && request.resource.data.createdAt == request.time;
           allow update, delete: if false;
         }
