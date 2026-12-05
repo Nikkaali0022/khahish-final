@@ -33,8 +33,8 @@ class E2eeDeviceDirectory(
         require(accountScope == uid) { "Olm account scope does not match signed-in account" }
         require(deviceId.matches(DEVICE_ID_PATTERN)) { "Invalid E2EE device ID" }
 
-        val signedBundle = accountStore.exportSignedPublicKeyBundle(accountScope)
-        val verified = SignedOlmKeyBundle.verify(signedBundle)
+        val signedBundle = accountStore.exportSignedPublicKeyBundle(accountScope, deviceId)
+        val verified = SignedOlmKeyBundle.verify(signedBundle, uid, deviceId)
         val document = firestore.collection("users")
             .document(uid)
             .collection("e2eeDevices")
@@ -70,6 +70,46 @@ class E2eeDeviceDirectory(
             }
             transaction.set(document, data, SetOptions.merge())
             null
+        }
+    }
+
+    /**
+     * Fetches and cryptographically validates a device bundle, including its
+     * signed UID/device binding and the directory path. This only verifies
+     * authenticity; caller must compare identityFingerprint against the
+     * locally pinned fingerprint or show first-contact verification.
+     */
+    fun fetchDeviceBundle(ownerUid: String, deviceId: String): Task<SignedOlmKeyBundle.Verified> {
+        require(ownerUid.isNotBlank() && ownerUid.length <= 128)
+        require(deviceId.matches(DEVICE_ID_PATTERN)) { "Invalid E2EE device ID" }
+        check(auth.currentUser != null) { "Sign in before reading E2EE directory" }
+
+        val document = firestore.collection("users")
+            .document(ownerUid)
+            .collection("e2eeDevices")
+            .document(deviceId)
+        return document.get().continueWith { completed ->
+            val snapshot = completed.getResult(Exception::class.java)
+                ?: throw IllegalStateException("E2EE device directory returned no document")
+            check(snapshot.exists()) { "Recipient has not published an E2EE device" }
+            check(snapshot.getString("deviceId") == deviceId) { "Directory device ID mismatch" }
+            check(snapshot.getString("protocol") == PROTOCOL) { "Unsupported E2EE protocol" }
+            val payload = snapshot.getString("signedPayload")
+                ?: throw IllegalStateException("Signed key payload is missing")
+            val signature = snapshot.getString("signature")
+                ?: throw IllegalStateException("Key signature is missing")
+            val verified = SignedOlmKeyBundle.verify(
+                org.json.JSONObject()
+                    .put("signedPayload", payload)
+                    .put("signature", signature)
+                    .toString(),
+                ownerUid,
+                deviceId
+            )
+            check(snapshot.getString("identityFingerprint") == verified.identityFingerprint) {
+                "Directory fingerprint does not match signed identity"
+            }
+            verified
         }
     }
 
