@@ -165,9 +165,12 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeEnsure
         let pickle = AccountPickle::from_encrypted(&pickle_text, &key)
             .map_err(|_| jni::errors::Error::JavaException)?;
         let mut account: Account = pickle.into();
-        let stored_before = account.stored_one_time_key_count();
-        if stored_before < target_count as usize {
-            account.generate_one_time_keys(target_count as usize - stored_before);
+        // Refill the server-facing pool based on unpublished keys. Published
+        // private OTKs remain in the local account until consumed, so stored
+        // count alone would incorrectly prevent replenishment after upload.
+        let unpublished_before = account.one_time_keys().len();
+        if unpublished_before < target_count as usize {
+            account.generate_one_time_keys(target_count as usize - unpublished_before);
         }
         let updated_pickle = account.pickle().encrypt(&key);
         let json = serde_json::json!({
