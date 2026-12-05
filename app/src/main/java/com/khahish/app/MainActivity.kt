@@ -3579,6 +3579,45 @@ fun ConversationScreen(
     }
 
     DisposableEffect(chat.id, currentUserId) {
+        fun decryptAfterIdentityVerification(encryptedDoc: com.google.firebase.firestore.DocumentSnapshot) {
+            chatRef.get().addOnSuccessListener { chatSnapshot ->
+                incomingE2eeRepository.decryptIfEncrypted(
+                    chat = chatSnapshot,
+                    message = encryptedDoc,
+                    currentDeviceId = localE2eeDeviceId
+                ).addOnSuccessListener { decrypted ->
+                    e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                    if (decrypted != null && decrypted.chatId == chat.id &&
+                        FirebaseAuth.getInstance().currentUser?.uid == currentUserId) {
+                        decryptedE2eeMessages = decryptedE2eeMessages +
+                            (decrypted.messageId to decrypted.plaintext)
+                        messages = messages.map { item ->
+                            if (item.id == decrypted.messageId) item.copy(text = decrypted.plaintext)
+                            else item
+                        }
+                        val delivered = encryptedDoc.get("deliveredTo") as? List<*>
+                            ?: emptyList<Any>()
+                        val read = encryptedDoc.get("readBy") as? List<*>
+                            ?: emptyList<Any>()
+                        val receiptUpdates = mutableMapOf<String, Any>()
+                        if (currentUserId !in delivered) {
+                            receiptUpdates["deliveredTo"] = FieldValue.arrayUnion(currentUserId)
+                        }
+                        if (readReceiptsEnabled && currentUserId !in read) {
+                            receiptUpdates["readBy"] = FieldValue.arrayUnion(currentUserId)
+                        }
+                        if (receiptUpdates.isNotEmpty()) encryptedDoc.reference.update(receiptUpdates)
+                    }
+                }.addOnFailureListener { failure ->
+                    e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                    Log.w("KhahishE2EE", "Incoming encrypted message blocked: ${encryptedDoc.id}", failure)
+                }
+            }.addOnFailureListener { failure ->
+                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                Log.w("KhahishE2EE", "Could not validate encrypted chat membership: ${encryptedDoc.id}", failure)
+            }
+        }
+
         val messagesRegistration = chatRef.collection("messages")
             .orderBy("timestamp", Query.Direction.ASCENDING)
             .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
@@ -3609,42 +3648,57 @@ fun ConversationScreen(
                         encryptedDoc.id !in decryptedE2eeMessages &&
                         encryptedDoc.id !in e2eeProcessingMessageIds) {
                         e2eeProcessingMessageIds = e2eeProcessingMessageIds + encryptedDoc.id
-                        chatRef.get().addOnSuccessListener { chatSnapshot ->
-                            incomingE2eeRepository.decryptIfEncrypted(
-                                chat = chatSnapshot,
-                                message = encryptedDoc,
-                                currentDeviceId = localE2eeDeviceId
-                            ).addOnSuccessListener { decrypted ->
-                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
-                                if (decrypted != null && decrypted.chatId == chat.id &&
-                                    FirebaseAuth.getInstance().currentUser?.uid == currentUserId) {
-                                    decryptedE2eeMessages = decryptedE2eeMessages +
-                                        (decrypted.messageId to decrypted.plaintext)
-                                    messages = messages.map { item ->
-                                        if (item.id == decrypted.messageId) item.copy(text = decrypted.plaintext)
-                                        else item
+                        val senderUid = encryptedDoc.getString("senderId").orEmpty()
+                        val senderDeviceId = encryptedDoc.getString("senderDeviceId").orEmpty()
+                        E2eeOutgoingMessageRepository(context).inspectRecipientDevices(senderUid)
+                            .addOnSuccessListener { senderDevices ->
+                                val senderDevice = senderDevices.firstOrNull { it.deviceId == senderDeviceId }
+                                when (senderDevice?.state) {
+                                    E2eeIdentityTrustStore.State.TRUSTED ->
+                                        decryptAfterIdentityVerification(encryptedDoc)
+                                    E2eeIdentityTrustStore.State.FIRST_CONTACT -> {
+                                        val fingerprint = senderDevice.fingerprint.chunked(4)
+                                            .joinToString(" ").uppercase(Locale.ROOT)
+                                        android.app.AlertDialog.Builder(context)
+                                            .setTitle("Verify sender encryption identity")
+                                            .setMessage(
+                                                "Sender device: ${senderDevice.deviceId}\n\n" +
+                                                    "Security fingerprint:\n$fingerprint\n\n" +
+                                                    "Compare this full fingerprint with the sender using a separate trusted channel. Only confirm if every group matches."
+                                            )
+                                            .setPositiveButton("I verified this fingerprint") { _, _ ->
+                                                E2eeOutgoingMessageRepository(context)
+                                                    .confirmFirstContact(senderUid, senderDevice.deviceId, senderDevice.fingerprint)
+                                                    .addOnSuccessListener {
+                                                        decryptAfterIdentityVerification(encryptedDoc)
+                                                    }
+                                                    .addOnFailureListener { failure ->
+                                                        e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                                        showToast(context, "Sender identity verification failed: ${failure.message}")
+                                                    }
+                                            }
+                                            .setNegativeButton("Cancel") { _, _ ->
+                                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                            }
+                                            .setOnCancelListener {
+                                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                            }
+                                            .show()
                                     }
-                                    val delivered = encryptedDoc.get("deliveredTo") as? List<*>
-                                        ?: emptyList<Any>()
-                                    val read = encryptedDoc.get("readBy") as? List<*>
-                                        ?: emptyList<Any>()
-                                    val receiptUpdates = mutableMapOf<String, Any>()
-                                    if (currentUserId !in delivered) {
-                                        receiptUpdates["deliveredTo"] = FieldValue.arrayUnion(currentUserId)
+                                    E2eeIdentityTrustStore.State.KEY_CHANGED -> {
+                                        e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                        showToast(context, "Sender encryption identity changed. Message remains blocked.")
                                     }
-                                    if (readReceiptsEnabled && currentUserId !in read) {
-                                        receiptUpdates["readBy"] = FieldValue.arrayUnion(currentUserId)
+                                    null -> {
+                                        e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                        showToast(context, "Sender device identity could not be verified.")
                                     }
-                                    if (receiptUpdates.isNotEmpty()) encryptedDoc.reference.update(receiptUpdates)
                                 }
-                            }.addOnFailureListener { failure ->
-                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
-                                Log.w("KhahishE2EE", "Incoming encrypted message blocked: ${encryptedDoc.id}", failure)
                             }
-                        }.addOnFailureListener { failure ->
-                            e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
-                            Log.w("KhahishE2EE", "Could not validate encrypted chat membership: ${encryptedDoc.id}", failure)
-                        }
+                            .addOnFailureListener { failure ->
+                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                Log.w("KhahishE2EE", "Could not verify sender device: ${encryptedDoc.id}", failure)
+                            }
                     }
                 }
 

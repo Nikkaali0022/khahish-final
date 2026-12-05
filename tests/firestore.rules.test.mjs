@@ -341,6 +341,25 @@ test("signed-in users may check an absent deterministic chat ID but cannot read 
 });
 
 test("private-chat E2EE requires independent consent from both members", async () => {
+  await seed("messageRequests/alice_bob", {
+    status: "accepted",
+    acceptedBy: "alice",
+    receiverUid: "alice",
+    senderUid: "bob"
+  });
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob"), {
+    members: ["alice", "bob"],
+    memberNames: { alice: "Alice", bob: "Bob" },
+    isGroup: false,
+    visibleToUids: [],
+    createdBy: "alice",
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now(),
+    e2eeEnabled: true,
+    e2eeEnabledBy: ["alice", "bob"]
+  }));
+
   await seed("chats/alice_bob", {
     members: ["alice", "bob"],
     isGroup: false,
