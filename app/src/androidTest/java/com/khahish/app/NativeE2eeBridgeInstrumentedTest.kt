@@ -1,7 +1,12 @@
 package com.khahish.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.khahish.app.crypto.NativeE2eeBridge
+import java.util.UUID
+import javax.crypto.AEADBadTagException
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,5 +18,53 @@ class NativeE2eeBridgeInstrumentedTest {
         val info = NativeE2eeBridge.nativeBuildInfo()
         assertTrue(info.contains("feasibility build"))
         assertTrue(info.contains("encryption inactive"))
+    }
+
+    @Test
+    fun keystoreVaultEncryptsAndRestoresAcrossInstances() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vault = KhahishKeyVault(context)
+        val alias = "instrumented.${UUID.randomUUID()}"
+        val aad = "khahish-test-account-v1".toByteArray()
+        val secret = "vodozemac-account-pickle-fixture".toByteArray()
+
+        try {
+            val blob = vault.encrypt(alias, secret, aad)
+            assertFalse(secret.contentEquals(blob.ciphertext))
+            assertArrayEquals(secret, KhahishKeyVault(context).decrypt(alias, blob, aad))
+            assertTrue(vault.hasKey(alias))
+        } finally {
+            vault.deleteKey(alias)
+        }
+        assertFalse(vault.hasKey(alias))
+    }
+
+    @Test
+    fun keystoreVaultRejectsModifiedCiphertextAndWrongAssociatedData() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vault = KhahishKeyVault(context)
+        val alias = "tamper.${UUID.randomUUID()}"
+        val aad = "account-state".toByteArray()
+        val blob = vault.encrypt(alias, "private-state".toByteArray(), aad)
+
+        try {
+            val changed = blob.ciphertext.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+            val tampered = blob.copy(ciphertext = changed)
+            try {
+                vault.decrypt(alias, tampered, aad)
+                throw AssertionError("Tampered ciphertext must not decrypt")
+            } catch (_: AEADBadTagException) {
+                // Expected authenticated-encryption rejection.
+            }
+
+            try {
+                vault.decrypt(alias, blob, "different-associated-data".toByteArray())
+                throw AssertionError("Wrong associated data must not decrypt")
+            } catch (_: AEADBadTagException) {
+                // Expected authenticated-encryption rejection.
+            }
+        } finally {
+            vault.deleteKey(alias)
+        }
     }
 }
