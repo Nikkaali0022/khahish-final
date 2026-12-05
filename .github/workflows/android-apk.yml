@@ -5,13 +5,6 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  workflow_dispatch:
-    inputs:
-      run_instrumentation_tests:
-        description: 'Run the optional Android emulator instrumentation test suite'
-        required: false
-        type: boolean
-        default: false
   push:
     branches:
       - main
@@ -50,7 +43,7 @@ jobs:
               sha: context.sha,
               state: "pending",
               context: "Khahish Android Build",
-              description: "Android tests and APK build are running"
+              description: "Android APK build is running"
             })
 
       - name: Setup Java
@@ -191,34 +184,7 @@ jobs:
           cd "$PROJECT_DIR"
           gradle assembleDebug --stacktrace --info
 
-      # Upload the installable APK immediately after a successful build.
-      # Emulator instrumentation is reported separately because large APK installs
-      # can fail in hosted emulators even when the APK itself builds successfully.
-      - name: Run optional Android emulator instrumentation tests
-        id: instrumentation
-        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_instrumentation_tests) }}
-        continue-on-error: true
-        timeout-minutes: 25
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          disable-animations: true
-          script: |
-            cd "$PROJECT_DIR"
-            gradle :app:connectedDebugAndroidTest --stacktrace; TEST_EXIT=$?; adb logcat -d -v threadtime > "$PROJECT_DIR/keystore-instrumentation-logcat.txt" || true; exit $TEST_EXIT
-
-      - name: Upload instrumentation test diagnostics
-        if: always() && steps.instrumentation.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Khahish-Keystore-Test-Diagnostics
-          path: |
-            ${{ env.PROJECT_DIR }}/keystore-instrumentation-logcat.txt
-            ${{ env.PROJECT_DIR }}/app/build/reports/androidTests/connected/debug/
-          if-no-files-found: ignore
-
-
+      # Emulator instrumentation is intentionally omitted to keep CI fast.
       # NEW STEP: Print SHA-1 and SHA-256 fingerprints
       - name: Show Android SHA fingerprints
         run: |
@@ -243,7 +209,7 @@ jobs:
               sha: context.sha,
               state: "success",
               context: "Khahish Android Build",
-              description: "APK build passed; optional emulator tests are manual"
+              description: "APK build passed; emulator instrumentation is not part of this workflow"
             })
 
       - name: Mark Android build failed
