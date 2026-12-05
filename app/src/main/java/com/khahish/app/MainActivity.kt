@@ -340,19 +340,41 @@ class MainActivity : ComponentActivity() {
      * receive/decrypt, trust UI, OTK lifecycle, and plaintext-leak paths are connected.
      */
     private fun registerE2eeDeviceIdentity(uid: String) {
-        Thread {
-            try {
-                val deviceId = E2eeDeviceIdStore(this).getOrCreate(uid)
-                val accountStore = KhahishOlmAccountStore(this)
-                accountStore.loadOrCreate(uid)
-                E2eeDeviceDirectory().publishOwnDevice(accountStore, uid, deviceId)
-                    .addOnFailureListener { error ->
-                        Log.w("KhahishE2EE", "Public device identity registration failed", error)
+        // Registration is best-effort while offline, but a failed first upload
+        // must not leave this account's signed device bundle unpublished forever.
+        // The local account + OTK pool are persisted before every upload attempt,
+        // so retries reuse the same identity and never regenerate keys blindly.
+        val retryHandler = Handler(Looper.getMainLooper())
+        val maxAttempts = 4
+
+        fun attempt(number: Int) {
+            Thread {
+                try {
+                    val deviceId = E2eeDeviceIdStore(applicationContext).getOrCreate(uid)
+                    val accountStore = KhahishOlmAccountStore(applicationContext)
+                    accountStore.loadOrCreate(uid)
+                    E2eeDeviceDirectory().publishOwnDevice(accountStore, uid, deviceId)
+                        .addOnSuccessListener {
+                            Log.i("KhahishE2EE", "Signed device directory published")
+                        }
+                        .addOnFailureListener { error ->
+                            Log.w("KhahishE2EE", "Device directory publish attempt $number failed", error)
+                            if (number < maxAttempts && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                                val delayMs = 15_000L * (1L shl (number - 1))
+                                retryHandler.postDelayed({ attempt(number + 1) }, delayMs)
+                            }
+                        }
+                } catch (error: Exception) {
+                    Log.w("KhahishE2EE", "Local E2EE identity setup attempt $number failed", error)
+                    if (number < maxAttempts && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                        val delayMs = 15_000L * (1L shl (number - 1))
+                        retryHandler.postDelayed({ attempt(number + 1) }, delayMs)
                     }
-            } catch (error: Exception) {
-                Log.w("KhahishE2EE", "Local E2EE identity setup failed", error)
-            }
-        }.start()
+                }
+            }.start()
+        }
+
+        attempt(1)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
