@@ -121,6 +121,48 @@ class E2eeDeviceDirectory(
         }
     }
 
+    /**
+     * Lists and verifies every published device for a recipient. This is
+     * discovery only: callers must display each fingerprint and obtain an
+     * explicit local trust decision before using any returned key.
+     */
+    fun fetchDeviceBundles(ownerUid: String): Task<List<SignedOlmKeyBundle.Verified>> {
+        require(ownerUid.isNotBlank() && ownerUid.length <= 128)
+        check(auth.currentUser != null) { "Sign in before reading E2EE directory" }
+        return firestore.collection("users")
+            .document(ownerUid)
+            .collection("e2eeDevices")
+            .get()
+            .continueWith { completed ->
+                val snapshot = completed.getResult(Exception::class.java)
+                    ?: throw IllegalStateException("E2EE device directory returned no result")
+                snapshot.documents.map { document ->
+                    val deviceId = document.getString("deviceId")
+                        ?: throw IllegalStateException("Directory device ID is missing")
+                    check(document.id == deviceId) { "Directory device path mismatch" }
+                    check(document.getString("protocol") == PROTOCOL) {
+                        "Unsupported E2EE protocol in recipient device directory"
+                    }
+                    val payload = document.getString("signedPayload")
+                        ?: throw IllegalStateException("Signed key payload is missing")
+                    val signature = document.getString("signature")
+                        ?: throw IllegalStateException("Key signature is missing")
+                    val verified = SignedOlmKeyBundle.verify(
+                        org.json.JSONObject()
+                            .put("signedPayload", payload)
+                            .put("signature", signature)
+                            .toString(),
+                        ownerUid,
+                        deviceId
+                    )
+                    check(document.getString("identityFingerprint") == verified.identityFingerprint) {
+                        "Directory fingerprint does not match signed identity"
+                    }
+                    verified
+                }
+            }
+    }
+
     companion object {
         const val PROTOCOL = "m.olm.v1"
         private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,80}$")
