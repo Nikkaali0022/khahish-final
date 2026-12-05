@@ -50,6 +50,7 @@ fun E2eeIdentityVerificationDialog(
     var loading by remember(ownerUid) { mutableStateOf(true) }
     var error by remember(ownerUid) { mutableStateOf<String?>(null) }
     var pinningDevice by remember(ownerUid) { mutableStateOf<String?>(null) }
+    var pendingReplacement by remember(ownerUid) { mutableStateOf<E2eeDeviceTrustRow?>(null) }
 
     fun loadDevices() {
         loading = true
@@ -163,6 +164,12 @@ fun E2eeIdentityVerificationDialog(
                                         ).pinnedFingerprint ?: "Unavailable"),
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                                TextButton(
+                                    enabled = pendingReplacement == null,
+                                    onClick = { pendingReplacement = device }
+                                ) {
+                                    Text("I independently verified the changed code…")
+                                }
                             }
                         }
                     }
@@ -176,4 +183,51 @@ fun E2eeIdentityVerificationDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+
+    val replacement = pendingReplacement
+    if (replacement != null) {
+        val oldFingerprint = trustStore.inspect(
+            replacement.bundle.ownerUid,
+            replacement.bundle.deviceId,
+            replacement.bundle.identityFingerprint
+        ).pinnedFingerprint
+        AlertDialog(
+            onDismissRequest = { pendingReplacement = null },
+            title = { Text("Re-verify changed identity?") },
+            text = {
+                Text(
+                    "Only continue if you compared the NEW fingerprint shown above with " +
+                        "your contact through a separate trusted channel. This replaces the " +
+                        "previously pinned fingerprint on this device. If you did not compare it, cancel."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !oldFingerprint.isNullOrBlank(),
+                    onClick = {
+                        try {
+                            trustStore.replacePinAfterExplicitVerification(
+                                ownerUid = replacement.bundle.ownerUid,
+                                deviceId = replacement.bundle.deviceId,
+                                expectedOldFingerprint = oldFingerprint!!,
+                                newlyVerifiedFingerprint = replacement.bundle.identityFingerprint
+                            )
+                            devices = devices.map { row ->
+                                if (row.bundle.deviceId == replacement.bundle.deviceId) {
+                                    row.copy(state = E2eeIdentityTrustStore.State.TRUSTED)
+                                } else row
+                            }
+                            pendingReplacement = null
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Could not re-verify the changed identity."
+                            pendingReplacement = null
+                        }
+                    }
+                ) { Text("I compared it — replace pin") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReplacement = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
