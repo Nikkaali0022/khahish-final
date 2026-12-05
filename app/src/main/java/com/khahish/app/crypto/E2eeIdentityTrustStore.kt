@@ -47,7 +47,7 @@ class E2eeIdentityTrustStore(
     /** Pin only an unpinned device after explicit first-contact verification in UI. */
     @Synchronized
     fun pinFirstContact(ownerUid: String, deviceId: String, fingerprint: String) {
-        requireCurrentUser(ownerUid)
+        requireSignedInUser()
         validateIdentity(ownerUid, deviceId, fingerprint)
         val key = storageKey(ownerUid, deviceId)
         check(!preferences.contains(key)) {
@@ -85,9 +85,9 @@ class E2eeIdentityTrustStore(
         }
     }
 
-    private fun requireCurrentUser(ownerUid: String) {
-        check(auth.currentUser?.uid == ownerUid) {
-            "Identity trust decision must belong to the currently signed-in account"
+    private fun requireSignedInUser() {
+        check(!auth.currentUser?.uid.isNullOrBlank()) {
+            "Sign in before making an E2EE identity trust decision"
         }
     }
 
@@ -100,8 +100,9 @@ class E2eeIdentityTrustStore(
     }
 
     private fun storageKey(ownerUid: String, deviceId: String): String {
+        val localUid = auth.currentUser?.uid ?: "signed-out"
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest((ownerUid + "\u0000" + deviceId).toByteArray(Charsets.UTF_8))
+            .digest((localUid + "\u0000" + ownerUid + "\u0000" + deviceId).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         return "trusted_device_$digest"
     }
