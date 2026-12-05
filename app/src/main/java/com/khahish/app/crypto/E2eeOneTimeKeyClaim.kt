@@ -47,7 +47,36 @@ class E2eeOneTimeKeyClaim(
             .collection("oneTimeKeyClaims")
             .document(keyId)
 
+        val deviceRef = firestore.collection("users")
+            .document(verifiedBundle.ownerUid)
+            .collection("e2eeDevices")
+            .document(verifiedBundle.deviceId)
+
         return firestore.runTransaction { transaction ->
+            // Re-read the live signed directory entry in this same transaction.
+            // This prevents stale clients from claiming a key after its bundle
+            // has been rotated, and serializes claims against OTK replenishment.
+            val device = transaction.get(deviceRef)
+            check(device.exists()
+                && device.getString("deviceId") == verifiedBundle.deviceId
+                && device.getString("protocol") == E2eeDeviceDirectory.PROTOCOL) {
+                "Recipient E2EE device is no longer published"
+            }
+            val payload = device.getString("signedPayload")
+                ?: throw IllegalStateException("Recipient signed key payload is missing")
+            val signature = device.getString("signature")
+                ?: throw IllegalStateException("Recipient key signature is missing")
+            val liveBundle = SignedOlmKeyBundle.verify(
+                org.json.JSONObject().put("signedPayload", payload).put("signature", signature).toString(),
+                verifiedBundle.ownerUid,
+                verifiedBundle.deviceId
+            )
+            check(device.getString("identityFingerprint") == liveBundle.identityFingerprint
+                && liveBundle.identityFingerprint == verifiedBundle.identityFingerprint
+                && liveBundle.oneTimeKeys.contains(oneTimeKey)) {
+                "Recipient key is no longer in the current signed directory bundle"
+            }
+
             val chat = transaction.get(chatRef)
             check(chat.exists()) { "Chat does not exist; cannot reserve an OTK" }
             val members = chat.get("members") as? List<*>
