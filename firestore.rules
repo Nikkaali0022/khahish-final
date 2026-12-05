@@ -244,7 +244,8 @@ service cloud.firestore {
         allow update: if isOwner(uid)
           && validPublicDevice(request.resource.data)
           && resource.data.identityFingerprint == request.resource.data.identityFingerprint
-          && resource.data.deviceId == request.resource.data.deviceId;
+          && resource.data.deviceId == request.resource.data.deviceId
+          && resource.data.createdAt == request.resource.data.createdAt;
         allow delete: if isOwner(uid);
 
         // An OTK reservation is append-only and globally unique per public key.
