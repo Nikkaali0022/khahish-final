@@ -36,6 +36,10 @@ pickle keys, message plaintext, or ratchet secrets.
   verified bundle. It must also be called only after the local identity-trust
   gate. Firestore rules enforce append-only ownership/path fields, but cannot
   verify the Olm signature or membership of the key in the signed bundle.
+- After a signed bundle transaction commits, the client marks the included
+  unpublished Olm OTK/fallback material as published in its encrypted account
+  pickle. Failed uploads do not mark keys published; native lifecycle tests
+  cover the unpublished → published → replenish state transition.
 - Server rules validate shape and ownership; they cannot verify Ed25519
   signatures. The client must call `SignedOlmKeyBundle.verify()` on the exact
   signed payload before using any key.
@@ -43,10 +47,11 @@ pickle keys, message plaintext, or ratchet secrets.
 ## Not yet implemented
 
 - Public publisher is implemented in `E2eeDeviceDirectory.publishOwnDevice()` and validates the local signature before writing; authenticated key fetch/trust UI and account/device lifecycle integration remain.
-- OTK reservation primitive and append-only rules are now implemented. Still
-  required: wire reservation into outbound session creation, handle conflicts by
-  fetching a fresh bundle, replenish OTKs, and validate these rules with the
-  emulator suite.
+- OTK reservation primitive and append-only rules are implemented. Local
+  unpublished-key replenishment and post-commit published-state persistence are
+  implemented and covered by native lifecycle tests. Still required: wire
+  reservation into the full outbound session flow, handle claim conflicts by
+  fetching a fresh bundle, and validate the rules with the emulator suite.
 - First-contact verification UI, authenticated identity pinning, and identity
   change warnings.
 - Actual encryption before the Firestore message/outbox write and recipient
