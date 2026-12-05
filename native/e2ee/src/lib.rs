@@ -1,7 +1,7 @@
 use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::JClass;
-use jni::strings::JString;
+use jni::objects::JString;
 use jni::sys::jstring;
 
 /// JNI load smoke test only; no message encryption or session is implemented.
