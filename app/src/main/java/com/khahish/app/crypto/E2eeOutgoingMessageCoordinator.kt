@@ -136,6 +136,49 @@ class E2eeOutgoingMessageCoordinator(
     }
 
     /**
+     * Encrypts and durably queues an established-session message in the same
+     * local commit as its advanced ratchet state. The returned envelope is
+     * already present in the account-scoped outbox and must be retried exactly
+     * as stored rather than re-encrypted.
+     */
+    fun encryptEstablishedSessionAndEnqueue(
+        accountScope: String,
+        senderDeviceId: String,
+        recipientSnapshot: SignedOlmKeyBundle.Verified,
+        messageId: String,
+        chatId: String,
+        createdAtMillis: Long,
+        plaintext: String
+    ): E2eeMessageEnvelope {
+        requireAuthenticatedSender(accountScope, senderDeviceId)
+        val recipient = SignedOlmKeyBundle.revalidateSnapshot(recipientSnapshot)
+        require(recipient.ownerUid != auth.currentUser?.uid) {
+            "Cannot send to this account's own device"
+        }
+        requireTrusted(recipient)
+        val sessionId = accountStore.findOutboundSession(
+            accountScope, recipient.ownerUid, recipient.deviceId
+        ) ?: throw IllegalStateException(
+            "No established Olm session exists for this recipient device; first contact is required"
+        )
+        val encrypted = accountStore.encryptTextInSessionAndEnqueue(
+            accountScope = accountScope,
+            sessionId = sessionId,
+            plaintext = plaintext,
+            senderDeviceId = senderDeviceId,
+            recipientDeviceId = recipient.deviceId,
+            messageId = messageId,
+            chatId = chatId,
+            createdAtMillis = createdAtMillis
+        )
+        return E2eeMessageEnvelope.fromEncryptedText(
+            senderDeviceId = senderDeviceId,
+            recipientDeviceId = recipient.deviceId,
+            encrypted = encrypted
+        )
+    }
+
+    /**
      * Resolves the established outbound session from the authenticated peer
      * device binding saved with the first-contact session pickle.
      */
