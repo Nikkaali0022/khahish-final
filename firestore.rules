@@ -119,7 +119,21 @@ service cloud.firestore {
         && data.e2eeVersion == 1
         && data.e2eeProtocol == 'm.olm.v1'
         && data.senderDeviceId is string
-        && data.senderDeviceId.matches('^[A-Za-z0-9_-]{8,80}
+        && data.senderDeviceId.matches('^[A-Za-z0-9_-]{8,80}$')
+        && data.recipientDeviceId is string
+        && data.recipientDeviceId.matches('^[A-Za-z0-9_-]{8,80}$')
+        && data.senderDeviceId != data.recipientDeviceId
+        && data.olmSessionId is string
+        && data.olmSessionId.size() > 0
+        && data.olmSessionId.size() <= 256
+        && data.olmCiphertext is string
+        && data.olmCiphertext.size() > 0
+        && data.olmCiphertext.size() <= 48000
+        && (!('expiresAt' in data) || data.expiresAt is int)
+        && (!('replyToMessageId' in data) || data.replyToMessageId is string);
+    }
+
+    function isGroupAdmin(chatId) {
       return isChatMember(chatId)
         && get(/databases/$(database)/documents/chats/$(chatId)).data.get('isGroup', false) == true
         && request.auth.uid in
