@@ -3548,6 +3548,22 @@ fun ConversationScreen(
                                     FirebaseAuth.getInstance().currentUser?.uid == currentUserId) {
                                     decryptedE2eeMessages = decryptedE2eeMessages +
                                         (decrypted.messageId to decrypted.plaintext)
+                                    messages = messages.map { item ->
+                                        if (item.id == decrypted.messageId) item.copy(text = decrypted.plaintext)
+                                        else item
+                                    }
+                                    val delivered = encryptedDoc.get("deliveredTo") as? List<*>
+                                        ?: emptyList<Any>()
+                                    val read = encryptedDoc.get("readBy") as? List<*>
+                                        ?: emptyList<Any>()
+                                    val receiptUpdates = mutableMapOf<String, Any>()
+                                    if (currentUserId !in delivered) {
+                                        receiptUpdates["deliveredTo"] = FieldValue.arrayUnion(currentUserId)
+                                    }
+                                    if (readReceiptsEnabled && currentUserId !in read) {
+                                        receiptUpdates["readBy"] = FieldValue.arrayUnion(currentUserId)
+                                    }
+                                    if (receiptUpdates.isNotEmpty()) encryptedDoc.reference.update(receiptUpdates)
                                 }
                             }.addOnFailureListener { failure ->
                                 e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
