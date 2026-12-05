@@ -3204,6 +3204,10 @@ fun ConversationScreen(
     }
 
     fun queueChatMedia(uri: Uri, mediaType: String, caption: String = "") {
+        if (e2eeEnabled) {
+            showToast(context, "End-to-end encrypted chats currently support text only. Media was not queued or uploaded.")
+            return
+        }
         val queueId = "kh_offline_" + java.util.UUID.randomUUID().toString().replace("-", "")
         val pending = MessageItem(
             id = queueId,
@@ -5396,6 +5400,13 @@ fun ConversationScreen(
                     maxLines = 3,
                     enabled = !isUploading
                 )
+                if (e2eeEnabled) {
+                    Text(
+                        "End-to-end encrypted chats currently support text only. This media will not be uploaded.",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp
+                    )
+                }
                 if (isUploading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green)
                     Text("Uploading media…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
@@ -5415,7 +5426,7 @@ fun ConversationScreen(
                     ) { Text("Cancel") }
                     Button(
                         modifier = Modifier.weight(1f),
-                        enabled = !isUploading && !isSending,
+                        enabled = !isUploading && !isSending && !e2eeEnabled,
                         onClick = {
                             val uri = pendingChatMediaUri ?: return@Button
                             val type = pendingChatMediaType
