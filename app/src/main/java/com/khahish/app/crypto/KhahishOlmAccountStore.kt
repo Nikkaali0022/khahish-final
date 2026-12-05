@@ -144,7 +144,8 @@ class KhahishOlmAccountStore(
         peerOneTimeKey: String,
         plaintext: String,
         peerOwnerUid: String? = null,
-        peerDeviceId: String? = null
+        peerDeviceId: String? = null,
+        pendingMessage: E2eePendingMessageStore.PendingMessage? = null
     ): EncryptedText {
         validateScope(accountScope)
         require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) { "Invalid text payload size" }
@@ -159,7 +160,8 @@ class KhahishOlmAccountStore(
             sessionId,
             result.getString("sessionPickle"),
             peerOwnerUid = peerOwnerUid,
-            peerDeviceId = peerDeviceId
+            peerDeviceId = peerDeviceId,
+            pendingMessage = pendingMessage
         )
         return EncryptedText(sessionId, result.getString("message"))
     }
