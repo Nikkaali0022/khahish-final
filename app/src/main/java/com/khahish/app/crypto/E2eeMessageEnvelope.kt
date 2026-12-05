@@ -23,7 +23,7 @@ data class E2eeMessageEnvelope(
         require(recipientDeviceId.matches(DEVICE_ID_PATTERN)) { "Invalid recipient device ID" }
         require(senderDeviceId != recipientDeviceId) { "Sender and recipient device IDs must differ" }
         require(sessionId.isNotBlank() && sessionId.length <= 256) { "Invalid Olm session ID" }
-        require(olmMessageJson.isNotBlank() && olmMessageJson.length <= MAX_ENVELOPE_BYTES) {
+        require(olmMessageJson.isNotBlank() && olmMessageJson.toByteArray(Charsets.UTF_8).size <= MAX_ENVELOPE_BYTES) {
             "Invalid Olm ciphertext envelope size"
         }
 
@@ -49,6 +49,28 @@ data class E2eeMessageEnvelope(
     )
 
     companion object {
+        /** Strict decoder; encrypted records must never carry plaintext body or reply excerpts. */
+        fun fromFirestoreFields(fields: Map<String, Any?>): E2eeMessageEnvelope {
+            check(fields["e2ee"] == true) { "Message is not explicitly marked encrypted" }
+            check((fields["e2eeVersion"] as? Number)?.toInt() == 1) {
+                "Unsupported E2EE message version"
+            }
+            check(fields["e2eeProtocol"] == "m.olm.v1") { "Unsupported E2EE protocol" }
+            check(!fields.containsKey("text") && !fields.containsKey("replyToText")) {
+                "Encrypted message document must not contain plaintext or reply snippets"
+            }
+            return E2eeMessageEnvelope(
+                senderDeviceId = fields["senderDeviceId"] as? String
+                    ?: throw IllegalArgumentException("Missing sender device ID"),
+                recipientDeviceId = fields["recipientDeviceId"] as? String
+                    ?: throw IllegalArgumentException("Missing recipient device ID"),
+                sessionId = fields["olmSessionId"] as? String
+                    ?: throw IllegalArgumentException("Missing Olm session ID"),
+                olmMessageJson = fields["olmCiphertext"] as? String
+                    ?: throw IllegalArgumentException("Missing Olm ciphertext")
+            )
+        }
+
         private const val MAX_ENVELOPE_BYTES = 48 * 1024
         private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,80}$")
         private val OLM_MESSAGE_TYPES = setOf(0, 1)
