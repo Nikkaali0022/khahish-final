@@ -213,6 +213,18 @@ service cloud.firestore {
         allow read, create, update, delete: if isOwner(uid);
       }
 
+      // Login history is private to its account and append-only from clients.
+      match /loginHistory/{entryId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['time', 'deviceName', 'platform'])
+          && request.resource.data.keys().hasAll(['time', 'deviceName', 'platform'])
+          && request.resource.data.time is int
+          && request.resource.data.deviceName is string
+          && request.resource.data.platform is string;
+        allow update, delete: if false;
+      }
+
       // Public signed Olm device keys only; never store private/session keys here.
       match /e2eeDevices/{deviceId} {
         function validPublicDevice(data) {
