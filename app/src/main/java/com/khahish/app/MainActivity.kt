@@ -4573,7 +4573,7 @@ fun ConversationScreen(
                                     text = ""; updateTyping(false); isSending = true
                                     sendChatMessage(chatRef, currentUserId, message, "", "text", context,
                                         replyToMessageId = replyTarget?.id.orEmpty(),
-                                        replyToText = replyTarget?.text?.ifBlank { replyTarget?.mediaType ?: "Media" }.orEmpty()
+                                        replyToText = if (replyTarget?.isEncrypted == true) "" else replyTarget?.text?.ifBlank { replyTarget?.mediaType ?: "Media" }.orEmpty()
                                     ) { isSending = false; replyTarget = null }
                                 }
                                 ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
