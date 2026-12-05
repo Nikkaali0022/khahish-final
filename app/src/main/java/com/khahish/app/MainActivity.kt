@@ -5750,6 +5750,12 @@ private fun sendChatMessage(
 
     fun sendUsingCachedSettings(chatSnapshot: com.google.firebase.firestore.DocumentSnapshot?) {
         fun sendNow() {
+            // Never let the legacy plaintext writer act as a fallback for a chat explicitly marked E2EE.
+            if (chatSnapshot?.getBoolean("e2eeEnabled") == true) {
+                completeOnce()
+                showToast(context, "Encrypted chat: plaintext sending is blocked. Please retry when secure sending is available.")
+                return
+            }
             val duration = chatSnapshot?.getLong("disappearingDurationMs") ?: 0L
             val data = hashMapOf<String, Any>(
                 "senderId" to senderId,
