@@ -70,6 +70,10 @@ class E2eeOutgoingMessageCoordinator(
         plaintext: String
     ): Task<List<E2eeMessageEnvelope>> {
         require(recipientSnapshots.isNotEmpty()) { "Recipient has no published E2EE devices" }
+        val senderUid = requireAuthenticatedSender(accountScope, senderDeviceId)
+        require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) {
+            "Invalid encrypted text size"
+        }
         val verified = recipientSnapshots.map(SignedOlmKeyBundle::revalidateSnapshot)
         val recipientUid = verified.first().ownerUid
         require(verified.all { it.ownerUid == recipientUid }) {
@@ -78,9 +82,11 @@ class E2eeOutgoingMessageCoordinator(
         require(verified.map { it.deviceId }.distinct().size == verified.size) {
             "Recipient device list contains duplicate device IDs"
         }
-        require(recipientUid != auth.currentUser?.uid) {
+        require(recipientUid != senderUid) {
             "Recipient device list must not contain the sender account"
         }
+        // Check every device trust pin before consuming any OTK.
+        verified.forEach(::requireTrusted)
 
         // Chain in deterministic device-list order. A failure rejects the
         // entire fan-out; callers must not publish a partial recipient set.
@@ -102,49 +108,6 @@ class E2eeOutgoingMessageCoordinator(
             }
         }
         return chain
-    }
-
-    /**
-     * Creates one independent first-contact Olm envelope for every published
-     * device belonging to the same recipient account. Each device has its own
-     * identity fingerprint, OTK claim, and Olm session; ciphertext is never
-     * copied between devices.
-     *
-     * This is a protocol primitive only. The caller must durably persist the
-     * complete returned envelope set before writing any message document.
-     * A failed device encryption fails the whole operation; callers must not
-     * silently send to only a subset of the recipient's devices.
-     */
-    fun encryptFirstContactForDevices(
-        accountScope: String,
-        senderDeviceId: String,
-        recipientDevices: List<SignedOlmKeyBundle.Verified>,
-        chatId: String,
-        plaintext: String
-    ): Task<List<E2eeMessageEnvelope>> {
-        require(recipientDevices.isNotEmpty()) { "Recipient has no published E2EE devices" }
-        val senderUid = requireAuthenticatedSender(accountScope, senderDeviceId)
-        require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) {
-            "Invalid encrypted text size"
-        }
-
-        val checkedDevices = recipientDevices.map { SignedOlmKeyBundle.revalidateSnapshot(it) }
-        require(checkedDevices.all { it.ownerUid == checkedDevices.first().ownerUid }) {
-            "Recipient device list contains more than one account"
-        }
-        require(checkedDevices.first().ownerUid != senderUid) {
-            "Recipient device list cannot contain the sender account"
-        }
-        require(checkedDevices.map { it.deviceId }.distinct().size == checkedDevices.size) {
-            "Recipient device list contains duplicate device IDs"
-        }
-        // Preflight every fingerprint before consuming any one-time keys.
-        checkedDevices.forEach(::requireTrusted)
-
-        val tasks = checkedDevices.map { device ->
-            encryptFirstContact(accountScope, senderDeviceId, device, chatId, plaintext)
-        }
-        return Tasks.whenAllSuccess<E2eeMessageEnvelope>(tasks)
     }
 
     /**
