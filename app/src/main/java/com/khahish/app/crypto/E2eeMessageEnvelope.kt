@@ -76,3 +76,53 @@ data class E2eeMessageEnvelope(
         private val OLM_MESSAGE_TYPES = setOf(0, 1)
     }
 }
+
+
+/**
+ * Validates the protocol message kind before handing ciphertext to the durable
+ * Olm account/session store. Caller must also enforce sender/recipient chat
+ * membership and the pinned identity fingerprint; this class never falls back
+ * to legacy plaintext.
+ */
+class E2eeIncomingMessageProcessor(
+    private val accountStore: KhahishOlmAccountStore
+) {
+    fun decrypt(
+        authenticatedRecipientUid: String,
+        currentDeviceId: String,
+        authenticatedSenderUid: String,
+        senderCurve25519: String,
+        envelope: E2eeMessageEnvelope
+    ): String {
+        require(authenticatedRecipientUid.isNotBlank()) { "Missing authenticated recipient" }
+        require(authenticatedSenderUid.isNotBlank() && authenticatedSenderUid != authenticatedRecipientUid) {
+            "Invalid authenticated sender"
+        }
+        require(currentDeviceId == envelope.recipientDeviceId) {
+            "Encrypted message targets another device"
+        }
+        require(senderCurve25519.matches(CURVE_KEY_PATTERN)) { "Invalid sender identity key" }
+        val kind = envelope.messageKind()
+        return if (kind == PREKEY_MESSAGE) {
+            accountStore.acceptPreKeyMessage(
+                authenticatedRecipientUid, senderCurve25519, envelope.olmMessageJson
+            ).second
+        } else {
+            accountStore.decryptText(
+                authenticatedRecipientUid, envelope.sessionId, envelope.olmMessageJson
+            )
+        }
+    }
+
+    private companion object {
+        const val PREKEY_MESSAGE = 0
+        private val CURVE_KEY_PATTERN = Regex("^[A-Za-z0-9+/]{43}=$")
+    }
+}
+
+/** Returns Olm's authenticated wire type (0=pre-key, 1=ratchet); rejects unknown types. */
+internal fun E2eeMessageEnvelope.messageKind(): Int {
+    val type = JSONObject(olmMessageJson).optInt("type", -1)
+    require(type == 0 || type == 1) { "Unsupported Olm message type" }
+    return type
+}
