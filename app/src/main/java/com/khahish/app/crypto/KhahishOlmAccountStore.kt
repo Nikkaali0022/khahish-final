@@ -3,6 +3,7 @@ package com.khahish.app.crypto
 import android.content.Context
 import android.util.Base64
 import com.khahish.app.KhahishKeyVault
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
