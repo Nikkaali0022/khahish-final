@@ -57,7 +57,12 @@ class E2eeFirstContactCoordinator(
         return claimStore.claim(checkedRecipient, oneTimeKey, chatId).onSuccessTask {
             // encryptText commits the encrypted session pickle before returning.
             Tasks.forResult(accountStore.encryptText(
-                accountScope, checkedRecipient.curve25519, oneTimeKey, plaintext
+                accountScope,
+                checkedRecipient.curve25519,
+                oneTimeKey,
+                plaintext,
+                peerOwnerUid = checkedRecipient.ownerUid,
+                peerDeviceId = checkedRecipient.deviceId
             ))
         }
     }
