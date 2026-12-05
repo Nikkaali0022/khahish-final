@@ -67,6 +67,17 @@ class E2eeIncomingMessageStore(
         return message
     }
 
+    /** Persist an encrypted local plaintext copy for a successfully sent or received E2EE message. */
+    @Synchronized
+    fun store(accountScope: String, message: IncomingMessage): Boolean {
+        validateScope(accountScope)
+        validateMessage(message)
+        val editor = preferences.edit()
+        if (!stageStore(editor, accountScope, message)) return false
+        check(editor.commit()) { "Could not persist encrypted local message copy" }
+        return true
+    }
+
     /** Stages an encrypted local plaintext record in a caller-owned atomic editor. */
     @Synchronized
     internal fun stageStore(

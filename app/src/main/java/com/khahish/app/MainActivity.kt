@@ -96,11 +96,11 @@ import com.khahish.app.crypto.E2eeDeviceDirectory
 import com.khahish.app.crypto.E2eeDeviceIdStore
 import com.khahish.app.crypto.KhahishOlmAccountStore
 import com.khahish.app.crypto.E2eeIdentityTrustStore
+import com.khahish.app.crypto.E2eeIncomingMessageStore
 import com.khahish.app.crypto.E2eeIncomingMessageProcessor
 import com.khahish.app.crypto.E2eeFirestoreIncomingMessageRepository
 import com.khahish.app.crypto.E2eePendingMessageUploader
 import com.khahish.app.crypto.E2eeOutgoingMessageRepository
-import com.khahish.app.crypto.E2eeIdentityTrustStore
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -122,6 +122,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -3045,6 +3046,9 @@ fun ConversationScreen(
     val localE2eeDeviceId = remember(currentUserId) {
         E2eeDeviceIdStore(context).getOrCreate(currentUserId)
     }
+    val localE2eeMessageStore = remember(currentUserId) {
+        E2eeIncomingMessageStore(context)
+    }
     val incomingE2eeRepository = remember(currentUserId) {
         val accountStore = KhahishOlmAccountStore(context)
         val trustStore = E2eeIdentityTrustStore(context, auth)
@@ -3574,7 +3578,25 @@ fun ConversationScreen(
                 // The account store persists the receive ratchet and local inbox atomically;
                 // repeated Firestore snapshots therefore cannot consume a ratchet twice.
                 snapshot.documents.filter { it.getBoolean("e2ee") == true }.forEach { encryptedDoc ->
-                    if (encryptedDoc.id !in decryptedE2eeMessages &&
+                    val encryptedSenderUid = encryptedDoc.getString("senderId").orEmpty()
+                    if (encryptedSenderUid == currentUserId) {
+                        // Sender-side plaintext is retained only in the Keystore-encrypted local cache.
+                        val localCopy = runCatching {
+                            localE2eeMessageStore.get(currentUserId, encryptedDoc.id)
+                        }.getOrNull()
+                        val ciphertext = encryptedDoc.getString("olmCiphertext").orEmpty()
+                        val ciphertextHash = MessageDigest.getInstance("SHA-256")
+                            .digest(ciphertext.toByteArray(Charsets.UTF_8))
+                            .joinToString("") { "%02x".format(it) }
+                        if (localCopy != null && localCopy.chatId == chat.id &&
+                            localCopy.senderUid == currentUserId &&
+                            localCopy.ciphertextSha256 == ciphertextHash) {
+                            decryptedE2eeMessages = decryptedE2eeMessages +
+                                (encryptedDoc.id to localCopy.plaintext)
+                        }
+                    }
+                    if (encryptedSenderUid != currentUserId &&
+                        encryptedDoc.id !in decryptedE2eeMessages &&
                         encryptedDoc.id !in e2eeProcessingMessageIds) {
                         e2eeProcessingMessageIds = e2eeProcessingMessageIds + encryptedDoc.id
                         chatRef.get().addOnSuccessListener { chatSnapshot ->
