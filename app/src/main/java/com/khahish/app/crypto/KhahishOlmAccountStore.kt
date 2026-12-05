@@ -62,9 +62,13 @@ class KhahishOlmAccountStore(
     @Synchronized
     fun deleteAccount(accountScope: String) {
         validateScope(accountScope)
-        check(preferences.edit().remove(storageKey(accountScope)).commit()) {
-            "Could not remove local Olm account record"
+        val sessionIds = readSessionIndex(accountScope)
+        val editor = preferences.edit().remove(storageKey(accountScope)).remove(sessionIndexKey(accountScope))
+        sessionIds.forEach { id ->
+            editor.remove(sessionStorageKey(accountScope, id))
+            vault.deleteKey(sessionAlias(accountScope, id))
         }
+        check(editor.commit()) { "Could not remove local Olm account/session records" }
         vault.deleteKey(keyAlias(accountScope))
     }
 
@@ -139,6 +143,11 @@ class KhahishOlmAccountStore(
         }
     }
 
+    private fun sessionIndexKey(scope: String) = "sessions_" + digest(scope)
+    private fun readSessionIndex(scope: String): Set<String> {
+        val raw = preferences.getString(sessionIndexKey(scope), null) ?: return emptySet()
+        return JSONArray(raw).let { array -> (0 until array.length()).map { array.getString(it) }.toSet() }
+    }
     private fun sessionStorageKey(scope: String, sessionId: String) = "session_" + digest(scope + ":" + sessionId)
     private fun sessionAlias(scope: String, sessionId: String) = "os." + digest(scope + ":" + sessionId).take(60)
     private fun sessionAad(scope: String, sessionId: String) =
@@ -153,9 +162,12 @@ class KhahishOlmAccountStore(
             .put("iv", Base64.encodeToString(blob.iv, Base64.NO_WRAP))
             .put("ct", Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP))
         val value = Base64.encodeToString(outer.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        check(preferences.edit().putString(sessionStorageKey(scope, sessionId), value).commit()) {
-            "Could not persist encrypted Olm session"
-        }
+        val ids = readSessionIndex(scope) + sessionId
+        val index = JSONArray(ids.sorted())
+        check(preferences.edit()
+            .putString(sessionStorageKey(scope, sessionId), value)
+            .putString(sessionIndexKey(scope), index.toString())
+            .commit()) { "Could not persist encrypted Olm session" }
     }
 
     private fun readSession(scope: String, sessionId: String): String {
