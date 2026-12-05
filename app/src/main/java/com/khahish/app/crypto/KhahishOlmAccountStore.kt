@@ -183,6 +183,56 @@ class KhahishOlmAccountStore(
         return EncryptedText(sessionId, result.getString("message"))
     }
 
+    /**
+     * Encrypts one established-session message and atomically commits the
+     * advanced ratchet pickle plus the exact retryable ciphertext envelope.
+     * The caller must upload/retry the returned logical message from the
+     * pending queue; it must never encrypt the same message ID again.
+     */
+    @Synchronized
+    fun encryptTextInSessionAndEnqueue(
+        accountScope: String,
+        sessionId: String,
+        plaintext: String,
+        senderDeviceId: String,
+        recipientDeviceId: String,
+        messageId: String,
+        chatId: String,
+        createdAtMillis: Long
+    ): EncryptedText {
+        validateScope(accountScope)
+        require(sessionId.isNotBlank() && sessionId.length <= 256) { "Invalid Olm session ID" }
+        require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) { "Invalid text payload size" }
+
+        val bundle = readAccountBundle(accountScope)
+        val session = readSession(accountScope, sessionId)
+        val result = JSONObject(NativeE2eeBridge.nativeEncryptOlmMessage(
+            session, bundle.getString("pickleKey"), plaintext
+        ))
+        check(result.getString("sessionId") == sessionId) {
+            "Native Olm ratchet returned a different session ID"
+        }
+        val encrypted = EncryptedText(sessionId, result.getString("message"))
+        val envelope = E2eeMessageEnvelope.fromEncryptedText(
+            senderDeviceId = senderDeviceId,
+            recipientDeviceId = recipientDeviceId,
+            encrypted = encrypted
+        )
+        val pending = E2eePendingMessageStore.PendingMessage(
+            messageId = messageId,
+            chatId = chatId,
+            createdAtMillis = createdAtMillis,
+            envelopes = listOf(envelope)
+        )
+        saveSession(
+            accountScope,
+            sessionId,
+            result.getString("sessionPickle"),
+            pendingMessage = pending
+        )
+        return encrypted
+    }
+
     /** Establishes a receive session; account OTK consumption and session state are stored encrypted. */
     @Synchronized
     fun acceptPreKeyMessage(
