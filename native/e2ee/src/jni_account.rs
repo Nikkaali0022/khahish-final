@@ -86,6 +86,7 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeExport
             "signedPayload": payload,
             "signature": signature
         }).to_string();
-        jstr(env, result_json)
+        let result = JString::from_str(env, &result_json)?;
+        Ok(result.into_raw())
     }).resolve::<ThrowRuntimeExAndDefault>()
 }
