@@ -8,7 +8,7 @@ Status: protocol foundation in progress. **End-to-end encryption is not active i
 - Android Keystore-wrapped local account bundle and per-session pickle persistence, scoped with authenticated associated data; deleting the account removes indexed session records and their Keystore aliases.
 - JNI operations now create an outbound Olm pre-key message, accept an inbound pre-key message (including local OTK consumption), and decrypt an established-session message. The native adapter returns the advanced session pickle; Android storage commits it before returning plaintext/ciphertext to its caller. A new adapter exports the public identity + sorted unpublished OTKs + fallback key as an exact compact JSON payload signed by the account Ed25519 key; Android can request this payload without exposing private account material.
 - Host tests cover two-party Olm handshake, canonical serde envelope roundtrip, reply decryption, encrypted session-pickle restoration/ratchet continuity, and wrong-pickle-key rejection.
-- The app's current send/listener/Firestore schema is still plaintext and is **not connected** to these adapter methods. No key directory, signed bundle publication/validation, one-time-key transaction, identity-change UX, E2EE-aware preview/push/search or strict ciphertext Firestore rules are in place yet. Therefore E2EE remains disabled and this branch is not ready to merge.
+- The app's current send/listener/Firestore schema is still plaintext and is **not connected** to these adapter methods. A signed public-key directory and strict public-device Firestore rules now exist. One-time-key claiming/consumption at the server boundary, identity trust/pinning UX, E2EE-aware preview/push/search and strict encrypted-message rules are still missing. Therefore E2EE remains disabled and this branch is not ready to merge.
 
 ## Existing groundwork inspected
 
@@ -102,7 +102,7 @@ A license-compatible candidate now has a clearer status:
 - **Android integration is not plug-and-play:** the separate `matrix-org/vodozemac-bindings` repository is explicitly marked unmaintained and contains no Android/JNI binding. The core crate is Rust (current main uses Rust edition 2024 and a recent compiler), so adding it to this Kotlin app requires a maintained JNI/UniFFI bridge, native builds for Android ABIs, and a carefully audited adapter. This has not been built or tested in this repository.
 - The Matrix Rust SDK has Android/Kotlin integration and E2EE, but adopting its full Matrix client stack into Khahish's Firebase/Firestore messaging architecture would be a major architectural change, not a drop-in crypto dependency.
 
-**Decision:** do not add deprecated libolm, and do not pretend the Apache-licensed Rust core is an Android-ready dependency. The next safe engineering step is a dedicated native-bridge feasibility/build spike with pinned upstream commit, Android ABI CI and protocol API review. Until that spike passes, the live send/listener pipeline remains unchanged and E2EE must not be enabled.
+**Decision and implementation:** the branch now pins vodozemac 0.12.0 behind a project-owned Rust JNI adapter, with Android ABI feasibility CI and protocol host tests. The Kotlin account store, signed bundle verifier, directory publisher/fetcher and Firestore public-device rules are implemented and the latest checks passed. This does not yet connect the live send/listener pipeline; E2EE must remain disabled.
 
 
 ## Execution gate (do not bypass)
@@ -111,10 +111,10 @@ This phase is **not active** until all of the following are implemented in the a
 
 - A pinned, supported protocol implementation is compiled for every Android ABI shipped by Khahish (arm64-v8a at minimum; include other configured ABIs after inspecting release configuration).
 - Kotlin calls the protocol implementation through a maintained, tested JNI/UniFFI boundary; no Kotlin/JCA custom key-agreement or ratchet is permitted.
-- A per-account/device identity and authenticated public-key/prekey publication flow is implemented. Private identity/session state remains local and is encrypted with the Android Keystore vault.
+- A per-account/device identity, signed public bundle and authenticated directory publication/fetch validation are implemented. Private identity/session state remains local and is encrypted with the Android Keystore vault. Still required: stable device registration lifecycle, explicit fingerprint pin/trust UI, atomic OTK claim/consume and replenishment.
 - A versioned ciphertext envelope is produced and consumed by the actual chat composer/listener. The Firestore write map is created only after encryption succeeds; decryption errors render a safe failure state and never fall back to plaintext.
 - Chat previews, reply snippets, message edits/forwarding, search, local outbox, push-worker payloads, export/restore, and logs have been reviewed and do not leak plaintext for encrypted conversations.
-- Firestore rules accept only the reviewed envelope schema for encrypted messages while retaining a distinct explicit legacy schema for historical plaintext. Rules are not loosened to arbitrary maps.
+- Firestore public-device rules are strict and tests pass. The encrypted-message envelope allowlist and separate legacy-message compatibility rules still need implementation and rule tests.
 - CI includes native compilation and protocol adapter tests; two real accounts exchange ciphertext, including offline/retry and tamper cases.
 
-A dependency or native build spike alone is **not** E2EE activation. Until these gates pass, keep the feature disabled and do not change the stable branch or claim encrypted delivery.
+A native protocol bridge, key directory and passing foundation CI are **not** E2EE activation. Actual chat send/receive integration, trust/OTK handling and privacy leak audits remain blocking. Keep the feature disabled and do not change the stable branch or claim encrypted delivery.
