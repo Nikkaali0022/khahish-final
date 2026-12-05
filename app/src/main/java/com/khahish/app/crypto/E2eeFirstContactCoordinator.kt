@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
+import org.json.JSONObject
 
 /**
  * Fail-closed first-contact bootstrap. It reserves the recipient's signed OTK
@@ -35,12 +36,34 @@ class E2eeFirstContactCoordinator(
         require(senderUid != recipient.ownerUid) {
             "Cannot create a one-to-one session with this account's own device"
         }
+        // Verified is publicly constructible; re-check its signed bytes here.
+        // Bind the original signature to the authenticated directory UID/device.
+        val signedBytes = JSONObject()
+            .put("signedPayload", recipient.signedPayload)
+            .put("signature", recipient.signature)
+            .toString()
+        val checkedRecipient = SignedOlmKeyBundle.verify(
+            signedBytes,
+            expectedOwnerUid = recipient.ownerUid,
+            expectedDeviceId = recipient.deviceId
+        )
+        check(checkedRecipient.identityFingerprint == recipient.identityFingerprint &&
+            checkedRecipient.curve25519 == recipient.curve25519 &&
+            checkedRecipient.ed25519 == recipient.ed25519 &&
+            checkedRecipient.oneTimeKeys == recipient.oneTimeKeys &&
+            checkedRecipient.fallbackKey == recipient.fallbackKey) {
+            "Recipient bundle changed after signature verification"
+        }
+        require(oneTimeKey in checkedRecipient.oneTimeKeys) {
+            "Selected OTK is not in the verified signed bundle"
+        }
+
         require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) {
             "Invalid encrypted text size"
         }
 
         val trust = trustStore.inspect(
-            recipient.ownerUid, recipient.deviceId, recipient.identityFingerprint
+            checkedRecipient.ownerUid, checkedRecipient.deviceId, checkedRecipient.identityFingerprint
         )
         check(trust.state == E2eeIdentityTrustStore.State.TRUSTED) {
             when (trust.state) {
@@ -52,10 +75,10 @@ class E2eeFirstContactCoordinator(
             }
         }
 
-        return claimStore.claim(recipient, oneTimeKey).onSuccessTask {
+        return claimStore.claim(checkedRecipient, oneTimeKey).onSuccessTask {
             // encryptText commits the encrypted session pickle before returning.
             Tasks.forResult(accountStore.encryptText(
-                accountScope, recipient.curve25519, oneTimeKey, plaintext
+                accountScope, checkedRecipient.curve25519, oneTimeKey, plaintext
             ))
         }
     }
