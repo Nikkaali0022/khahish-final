@@ -136,4 +136,33 @@ class NativeE2eeBridgeInstrumentedTest {
         }
     }
 
+
+    @Test
+    fun verifiedBundleSnapshotCannotBeMutatedAfterSignatureCheck() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = "snapshot-check-" + UUID.randomUUID()
+        val device = "device-" + UUID.randomUUID().toString().take(12)
+        val store = com.khahish.app.crypto.KhahishOlmAccountStore(
+            context, "e2ee_snapshot_test_" + UUID.randomUUID().toString().replace("-", "")
+        )
+        try {
+            store.loadOrCreate(scope)
+            val signed = store.exportSignedPublicKeyBundle(scope, device)
+            val original = com.khahish.app.crypto.SignedOlmKeyBundle.verify(
+                signed, expectedOwnerUid = scope, expectedDeviceId = device
+            )
+            val checked = com.khahish.app.crypto.SignedOlmKeyBundle.revalidateSnapshot(original)
+            assertEquals(original.identityFingerprint, checked.identityFingerprint)
+
+            val modified = original.copy(curve25519 = original.ed25519)
+            try {
+                com.khahish.app.crypto.SignedOlmKeyBundle.revalidateSnapshot(modified)
+                throw AssertionError("Mutated verified key snapshot must be rejected")
+            } catch (_: IllegalStateException) {
+                // Expected: mutable caller snapshot does not match its signature.
+            }
+        } finally {
+            store.deleteAccount(scope)
+        }
+    }
 }
