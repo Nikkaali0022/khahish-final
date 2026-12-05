@@ -26,7 +26,10 @@ class E2eeFirstContactCoordinator(
         recipient: SignedOlmKeyBundle.Verified,
         oneTimeKey: String,
         chatId: String,
-        plaintext: String
+        plaintext: String,
+        senderDeviceId: String? = null,
+        pendingMessageId: String? = null,
+        createdAtMillis: Long? = null
     ): Task<KhahishOlmAccountStore.EncryptedText> {
         val senderUid = auth.currentUser?.uid
             ?: throw IllegalStateException("Sign in before starting an encrypted session")
@@ -39,6 +42,12 @@ class E2eeFirstContactCoordinator(
         val checkedRecipient = SignedOlmKeyBundle.revalidateSnapshot(recipient)
         require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) {
             "Invalid encrypted text size"
+        }
+        val enqueueRequested = senderDeviceId != null || pendingMessageId != null || createdAtMillis != null
+        if (enqueueRequested) {
+            require(senderDeviceId != null && senderDeviceId.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
+            require(pendingMessageId != null && pendingMessageId.matches(Regex("^[A-Za-z0-9_-]{8,128}$")))
+            require(createdAtMillis != null && createdAtMillis >= 0)
         }
 
         val trust = trustStore.inspect(
@@ -62,7 +71,20 @@ class E2eeFirstContactCoordinator(
                 oneTimeKey,
                 plaintext,
                 peerOwnerUid = checkedRecipient.ownerUid,
-                peerDeviceId = checkedRecipient.deviceId
+                peerDeviceId = checkedRecipient.deviceId,
+                pendingMessageFactory = if (enqueueRequested) { encrypted ->
+                    val envelope = E2eeMessageEnvelope.fromEncryptedText(
+                        senderDeviceId = senderDeviceId!!,
+                        recipientDeviceId = checkedRecipient.deviceId,
+                        encrypted = encrypted
+                    )
+                    E2eePendingMessageStore.PendingMessage(
+                        messageId = pendingMessageId!!,
+                        chatId = chatId,
+                        createdAtMillis = createdAtMillis!!,
+                        envelopes = listOf(envelope)
+                    )
+                } else null
             ))
         }
     }
@@ -76,7 +98,10 @@ class E2eeFirstContactCoordinator(
         accountScope: String,
         recipient: SignedOlmKeyBundle.Verified,
         chatId: String,
-        plaintext: String
+        plaintext: String,
+        senderDeviceId: String? = null,
+        pendingMessageId: String? = null,
+        createdAtMillis: Long? = null
     ): Task<KhahishOlmAccountStore.EncryptedText> {
         val checked = SignedOlmKeyBundle.revalidateSnapshot(recipient)
         require(checked.oneTimeKeys.isNotEmpty()) {
@@ -91,7 +116,10 @@ class E2eeFirstContactCoordinator(
                 ))
                 return
             }
-            encryptInitialMessage(accountScope, checked, checked.oneTimeKeys[index], chatId, plaintext)
+            encryptInitialMessage(
+                accountScope, checked, checked.oneTimeKeys[index], chatId, plaintext,
+                senderDeviceId, pendingMessageId, createdAtMillis
+            )
                 .addOnSuccessListener { encrypted ->
                     completion.trySetResult(encrypted)
                 }
