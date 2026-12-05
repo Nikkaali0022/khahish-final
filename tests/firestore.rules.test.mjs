@@ -349,6 +349,19 @@ test("ciphertext-only Olm messages are allowed while plaintext fields are reject
     updatedAt: Date.now()
   });
 
+  // Encrypted message device IDs must resolve to real published devices
+  // owned by the two authenticated chat participants.
+  await seed("users/alice/e2eeDevices/alice_device_01", {
+    deviceId: "alice_device_01", protocol: "m.olm.v1",
+    signedPayload: "signed payload", signature: "x".repeat(88),
+    identityFingerprint: "a".repeat(64), createdAt: new Date(), updatedAt: new Date()
+  });
+  await seed("users/bob/e2eeDevices/bob_device_0001", {
+    deviceId: "bob_device_0001", protocol: "m.olm.v1",
+    signedPayload: "signed payload", signature: "x".repeat(88),
+    identityFingerprint: "b".repeat(64), createdAt: new Date(), updatedAt: new Date()
+  });
+
   const encrypted = {
     senderId: "alice",
     imageUrl: "",
@@ -377,6 +390,12 @@ test("ciphertext-only Olm messages are allowed while plaintext fields are reject
   }));
   await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-invalid-version"), {
     ...encrypted, e2eeVersion: 42
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-forged-sender-device"), {
+    ...encrypted, senderDeviceId: "mallory_device01"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-forged-recipient-device"), {
+    ...encrypted, recipientDeviceId: "mallory_device01"
   }));
 
   // Once encrypted, the body and protocol envelope cannot be converted back
