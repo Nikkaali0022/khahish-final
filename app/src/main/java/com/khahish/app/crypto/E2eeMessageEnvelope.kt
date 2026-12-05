@@ -100,7 +100,8 @@ data class E2eeMessageEnvelope(
  * to legacy plaintext.
  */
 class E2eeIncomingMessageProcessor(
-    private val accountStore: KhahishOlmAccountStore
+    private val accountStore: KhahishOlmAccountStore,
+    private val auth: com.google.firebase.auth.FirebaseAuth = com.google.firebase.auth.FirebaseAuth.getInstance()
 ) {
     fun decrypt(
         authenticatedRecipientUid: String,
@@ -111,6 +112,9 @@ class E2eeIncomingMessageProcessor(
         envelope: E2eeMessageEnvelope
     ): String {
         require(authenticatedRecipientUid.isNotBlank()) { "Missing authenticated recipient" }
+        require(auth.currentUser?.uid == authenticatedRecipientUid) {
+            "Encrypted message recipient does not match the authenticated Firebase account"
+        }
         require(authenticatedSenderUid.isNotBlank() && authenticatedSenderUid != authenticatedRecipientUid) {
             "Invalid authenticated sender"
         }
@@ -124,9 +128,13 @@ class E2eeIncomingMessageProcessor(
         require(senderCurve25519.matches(CURVE_KEY_PATTERN)) { "Invalid sender identity key" }
         val kind = envelope.messageKind()
         return if (kind == PREKEY_MESSAGE) {
-            accountStore.acceptPreKeyMessage(
+            val accepted = accountStore.acceptPreKeyMessage(
                 authenticatedRecipientUid, senderCurve25519, envelope.olmMessageJson
-            ).second
+            )
+            check(accepted.first == envelope.sessionId) {
+                "Olm pre-key message session does not match its authenticated envelope"
+            }
+            accepted.second
         } else {
             accountStore.decryptText(
                 authenticatedRecipientUid, envelope.sessionId, envelope.olmMessageJson
