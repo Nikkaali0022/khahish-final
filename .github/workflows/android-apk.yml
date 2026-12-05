@@ -196,7 +196,7 @@ jobs:
       # can fail in hosted emulators even when the APK itself builds successfully.
       - name: Run optional Android emulator instrumentation tests
         id: instrumentation
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_instrumentation_tests }}
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_instrumentation_tests) }}
         continue-on-error: true
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
