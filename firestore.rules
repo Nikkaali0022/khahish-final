@@ -96,22 +96,19 @@ service cloud.firestore {
     // Ciphertext-only one-to-one Olm messages. This schema is enabled for
     // protocol groundwork; app composer/receiver activation remains gated.
     function validEncryptedOlmMessage(data, chatId) {
-      return get(/databases/$(database)/documents/chats/$(chatId)).data.get('isGroup', false) != true
-        && get(/databases/$(database)/documents/chats/$(chatId)).data.members.size() == 2
+      let chat = get(/databases/$(database)/documents/chats/$(chatId)).data;
+      let members = chat.members;
+      let peerUid = members[0] == request.auth.uid ? members[1] : members[0];
+      return chat.get('isGroup', false) != true
+        && members.size() == 2
         // Bind both envelope device IDs to signed-in chat participants' published
         // device records. A client cannot forge an arbitrary sender or target device.
         && exists(/databases/$(database)/documents/users/$(request.auth.uid)/e2eeDevices/$(data.senderDeviceId))
         && get(/databases/$(database)/documents/users/$(request.auth.uid)/e2eeDevices/$(data.senderDeviceId)).data.deviceId == data.senderDeviceId
         && get(/databases/$(database)/documents/users/$(request.auth.uid)/e2eeDevices/$(data.senderDeviceId)).data.protocol == 'm.olm.v1'
-        && exists(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/chats/$(chatId)).data.members[0] == request.auth.uid
-          ? get(/databases/$(database)/documents/chats/$(chatId)).data.members[1]
-          : get(/databases/$(database)/documents/chats/$(chatId)).data.members[0])/e2eeDevices/$(data.recipientDeviceId))
-        && get(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/chats/$(chatId)).data.members[0] == request.auth.uid
-          ? get(/databases/$(database)/documents/chats/$(chatId)).data.members[1]
-          : get(/databases/$(database)/documents/chats/$(chatId)).data.members[0])/e2eeDevices/$(data.recipientDeviceId)).data.deviceId == data.recipientDeviceId
-        && get(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/chats/$(chatId)).data.members[0] == request.auth.uid
-          ? get(/databases/$(database)/documents/chats/$(chatId)).data.members[1]
-          : get(/databases/$(database)/documents/chats/$(chatId)).data.members[0])/e2eeDevices/$(data.recipientDeviceId)).data.protocol == 'm.olm.v1'
+        && exists(/databases/$(database)/documents/users/$(peerUid)/e2eeDevices/$(data.recipientDeviceId))
+        && get(/databases/$(database)/documents/users/$(peerUid)/e2eeDevices/$(data.recipientDeviceId)).data.deviceId == data.recipientDeviceId
+        && get(/databases/$(database)/documents/users/$(peerUid)/e2eeDevices/$(data.recipientDeviceId)).data.protocol == 'm.olm.v1'
         && data.keys().hasOnly([
           'senderId', 'imageUrl', 'mediaType', 'timestamp', 'deliveredTo', 'readBy',
           'e2ee', 'e2eeVersion', 'e2eeProtocol', 'senderDeviceId', 'recipientDeviceId',
