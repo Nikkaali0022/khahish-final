@@ -210,13 +210,11 @@ class E2eeIncomingMessageProcessor(
                 olmEnvelopeJson = envelope.olmMessageJson,
                 peerOwnerUid = senderBundle.ownerUid,
                 peerDeviceId = senderBundle.deviceId,
+                expectedSessionId = envelope.sessionId,
                 messageId = messageId,
                 chatId = chatId,
                 receivedAtMillis = receivedAtMillis
             )
-            check(accepted.first == envelope.sessionId) {
-                "Olm pre-key message session does not match its authenticated envelope"
-            }
             accepted.second
         } else {
             accountStore.decryptTextAndStoreIncoming(
