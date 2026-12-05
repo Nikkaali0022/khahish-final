@@ -74,6 +74,7 @@ class KhahishOlmAccountStore(
         check(editor.commit()) { "Could not remove local Olm account/session records" }
         // Account reset must not leave retryable ciphertext from the previous identity.
         pendingMessageStore().deleteAccountQueue(accountScope)
+        E2eeIncomingMessageStore(appContext, preferenceFile).deleteAccountInbox(accountScope)
         vault.deleteKey(keyAlias(accountScope))
     }
 
