@@ -1,5 +1,6 @@
 package com.khahish.app.crypto
 
+import com.khahish.app.KhahishPushClient
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
@@ -54,6 +55,10 @@ class E2eePendingMessageUploader(
             ?: throw IllegalArgumentException("Encrypted message is not present in the durable outbox")
         return uploadOne(uid, pending).continueWith { uploaded ->
             uploaded.getResult(Exception::class.java)
+            // The push worker sends a generic notification body and never reads
+            // plaintext from this ciphertext-only message document.
+            val notificationDocumentId = "${messageId}_${pending.envelopes.first().recipientDeviceId}"
+            KhahishPushClient.notifyMessage(pending.chatId, notificationDocumentId)
             check(outbox.remove(accountScope, messageId)) {
                 "Server acknowledged the encrypted message but its local queue record could not be removed"
             }
