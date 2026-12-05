@@ -12,6 +12,15 @@ permissions:
   contents: read
 
 jobs:
+  test-native-core:
+    name: Test vodozemac account lifecycle (host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run account lifecycle and pickle security tests
+        run: cargo test --manifest-path native/e2ee/Cargo.toml
+
   compile-native:
     name: Compile pinned vodozemac + JNI (${{ matrix.abi }})
     runs-on: ubuntu-latest
@@ -25,7 +34,7 @@ jobs:
         with:
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
       # GitHub's ubuntu-latest image preinstalls the Android SDK. Avoid the
-      # setup-android action's obsolete `sdkmanager tools` bootstrap request.
+      # setup-android action's obsolete sdkmanager tools bootstrap request.
       - name: Configure preinstalled Android SDK
         run: |
           echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
