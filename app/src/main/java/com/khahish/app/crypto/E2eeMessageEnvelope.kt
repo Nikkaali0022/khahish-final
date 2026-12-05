@@ -142,7 +142,11 @@ class E2eeIncomingMessageProcessor(
         val kind = envelope.messageKind()
         return if (kind == PREKEY_MESSAGE) {
             val accepted = accountStore.acceptPreKeyMessage(
-                authenticatedRecipientUid, senderBundle.curve25519, envelope.olmMessageJson
+                authenticatedRecipientUid,
+                senderBundle.curve25519,
+                envelope.olmMessageJson,
+                peerOwnerUid = senderBundle.ownerUid,
+                peerDeviceId = senderBundle.deviceId
             )
             check(accepted.first == envelope.sessionId) {
                 "Olm pre-key message session does not match its authenticated envelope"
