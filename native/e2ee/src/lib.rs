@@ -26,3 +26,4 @@ mod account_lifecycle_tests;
 #[cfg(test)]
 mod session_lifecycle_tests;
 mod jni_account;
+mod jni_session;
