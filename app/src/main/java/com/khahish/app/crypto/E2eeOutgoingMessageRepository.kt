@@ -14,8 +14,8 @@ import java.util.UUID
  * local outbox with the ratchet update, then uploads that exact ciphertext.
  *
  * Until atomic multi-device ratchet staging is available, this API deliberately
- * refuses recipients with more than one published device rather than silently
- * delivering to only a subset of the recipient's devices.
+ * requires exactly one registered device on both accounts rather than silently
+ * omitting any of a participant's devices.
  */
 class E2eeOutgoingMessageRepository(
     context: Context,
@@ -140,60 +140,68 @@ class E2eeOutgoingMessageRepository(
             directory.publishOwnDevice(accountStore, senderUid, deviceId)
                 .continueWithTask { published ->
                     published.getResult(Exception::class.java)
-                    directory.fetchDeviceBundles(senderUid).continueWithTask { ownDevicesTask ->
-                        val ownDevices = ownDevicesTask.getResult(Exception::class.java)
-                            ?: throw IllegalStateException("Sender device lookup returned no result")
-                        check(ownDevices.size == 1 && ownDevices.single().deviceId == deviceId) {
-                            "Secure text sending currently requires exactly one registered device on the sender account"
-                        }
-                        directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
-                        val devices = devicesTask.getResult(Exception::class.java)
-                            ?: throw IllegalStateException("Recipient device lookup returned no result")
-                        check(devices.isNotEmpty()) {
-                            "Recipient has not registered an E2EE device"
-                        }
-                        check(devices.size == 1) {
-                            "Recipient has multiple E2EE devices; secure atomic multi-device delivery is not enabled yet"
-                        }
-                        val recipient = devices.single()
-                        val messageId = UUID.randomUUID().toString()
-                        val sentAt = System.currentTimeMillis()
-                        val existingSession = accountStore.findOutboundSession(
-                            senderUid, recipient.ownerUid, recipient.deviceId
-                        )
 
-                        if (existingSession != null) {
-                            val envelope = coordinator.encryptEstablishedSessionAndEnqueue(
-                                accountScope = senderUid,
-                                senderDeviceId = deviceId,
-                                recipientSnapshot = recipient,
-                                messageId = messageId,
-                                chatId = chatId,
-                                createdAtMillis = sentAt,
-                                plaintext = plaintext
-                            )
-                                            uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
-                                uploaded.getResult(Exception::class.java)
-                                SendResult(messageId, sentAt)
+                    // Drain older durable messages first so the peer's Olm
+                    // receive ratchet observes ciphertext in the same order.
+                    uploader.uploadPending(senderUid).continueWithTask { previousUploads ->
+                        previousUploads.getResult(Exception::class.java)
+
+                        directory.fetchDeviceBundles(senderUid).continueWithTask { ownDevicesTask ->
+                            val ownDevices = ownDevicesTask.getResult(Exception::class.java)
+                                ?: throw IllegalStateException("Sender device lookup returned no result")
+                            check(ownDevices.size == 1 && ownDevices.single().deviceId == deviceId) {
+                                "Secure text sending currently requires exactly one registered device on the sender account"
                             }
-                        } else {
-                            coordinator.encryptFirstContactAndEnqueue(
-                                accountScope = senderUid,
-                                senderDeviceId = deviceId,
-                                recipientSnapshot = recipient,
-                                messageId = messageId,
-                                chatId = chatId,
-                                createdAtMillis = sentAt,
-                                plaintext = plaintext
-                            ).continueWithTask { encrypted ->
-                                val envelope = encrypted.getResult(Exception::class.java)
-                                    ?: throw IllegalStateException("First-contact encryption returned no envelope")
-                                uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
-                                    uploaded.getResult(Exception::class.java)
-                                    SendResult(messageId, sentAt)
+
+                            directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
+                                val devices = devicesTask.getResult(Exception::class.java)
+                                    ?: throw IllegalStateException("Recipient device lookup returned no result")
+                                check(devices.isNotEmpty()) {
+                                    "Recipient has not registered an E2EE device"
+                                }
+                                check(devices.size == 1) {
+                                    "Recipient has multiple E2EE devices; secure atomic multi-device delivery is not enabled yet"
+                                }
+                                val recipient = devices.single()
+                                val messageId = UUID.randomUUID().toString()
+                                val sentAt = System.currentTimeMillis()
+                                val existingSession = accountStore.findOutboundSession(
+                                    senderUid, recipient.ownerUid, recipient.deviceId
+                                )
+
+                                if (existingSession != null) {
+                                    coordinator.encryptEstablishedSessionAndEnqueue(
+                                        accountScope = senderUid,
+                                        senderDeviceId = deviceId,
+                                        recipientSnapshot = recipient,
+                                        messageId = messageId,
+                                        chatId = chatId,
+                                        createdAtMillis = sentAt,
+                                        plaintext = plaintext
+                                    )
+                                    uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
+                                        uploaded.getResult(Exception::class.java)
+                                        SendResult(messageId, sentAt)
+                                    }
+                                } else {
+                                    coordinator.encryptFirstContactAndEnqueue(
+                                        accountScope = senderUid,
+                                        senderDeviceId = deviceId,
+                                        recipientSnapshot = recipient,
+                                        messageId = messageId,
+                                        chatId = chatId,
+                                        createdAtMillis = sentAt,
+                                        plaintext = plaintext
+                                    ).continueWithTask { encrypted ->
+                                        encrypted.getResult(Exception::class.java)
+                                            ?: throw IllegalStateException("First-contact encryption returned no envelope")
+                                        uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
+                                            uploaded.getResult(Exception::class.java)
+                                            SendResult(messageId, sentAt)
+                                        }
+                                    }
                                 }
                             }
-                        }
                         }
                     }
                 }

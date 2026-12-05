@@ -9,11 +9,10 @@ import org.json.JSONObject
 import java.security.MessageDigest
 
 /**
- * Keystore-encrypted local inbox for successfully decrypted E2EE messages.
- *
- * Plaintext is never written to Firestore. The account store must stage this
- * record in the same SharedPreferences editor as the updated Olm ratchet so a
- * process death cannot advance a receive ratchet without retaining the message.
+ * Keystore-encrypted local cache for successfully decrypted incoming and
+ * locally-authored E2EE messages. Plaintext is never written to Firestore.
+ * Incoming records are staged atomically with the receive ratchet; sender-side
+ * copies can be rebuilt from the encrypted durable outbox after process death.
  */
 class E2eeIncomingMessageStore(
     context: Context,
