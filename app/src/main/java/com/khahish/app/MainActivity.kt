@@ -95,6 +95,9 @@ import android.util.Log
 import com.khahish.app.crypto.E2eeDeviceDirectory
 import com.khahish.app.crypto.E2eeDeviceIdStore
 import com.khahish.app.crypto.KhahishOlmAccountStore
+import com.khahish.app.crypto.E2eeIdentityTrustStore
+import com.khahish.app.crypto.E2eeIncomingMessageProcessor
+import com.khahish.app.crypto.E2eeFirestoreIncomingMessageRepository
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -2997,6 +3000,20 @@ fun ConversationScreen(
     }
     var text by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(listOf<MessageItem>()) }
+    var decryptedE2eeMessages by remember(chat.id) { mutableStateOf(emptyMap<String, String>()) }
+    val localE2eeDeviceId = remember(currentUserId) {
+        E2eeDeviceIdStore(context).getOrCreate(currentUserId)
+    }
+    val incomingE2eeRepository = remember(currentUserId) {
+        val accountStore = KhahishOlmAccountStore(context)
+        val trustStore = E2eeIdentityTrustStore(context, auth)
+        val processor = E2eeIncomingMessageProcessor(accountStore, trustStore, auth)
+        E2eeFirestoreIncomingMessageRepository(
+            auth = auth,
+            firestore = db,
+            processorFactory = { processor }
+        )
+    }
     var liveLocations by remember(chat.id) { mutableStateOf(emptyMap<String, LiveLocationPoint>()) }
     var showLiveLocationOptions by remember { mutableStateOf(false) }
     var pendingLiveLocationDuration by remember { mutableStateOf(0L) }
@@ -3512,13 +3529,35 @@ fun ConversationScreen(
             .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
 
+                // Decrypt E2EE documents off the legacy plaintext mapping path.
+                // The account store persists the receive ratchet and local inbox atomically;
+                // repeated Firestore snapshots therefore cannot consume a ratchet twice.
+                snapshot.documents.filter { it.getBoolean("e2ee") == true }.forEach { encryptedDoc ->
+                    if (encryptedDoc.id !in decryptedE2eeMessages) {
+                        incomingE2eeRepository.decryptIfEncrypted(
+                            chat = chatRef.get().result ?: return@forEach,
+                            message = encryptedDoc,
+                            currentDeviceId = localE2eeDeviceId
+                        ).addOnSuccessListener { decrypted ->
+                            if (decrypted != null && decrypted.chatId == chat.id &&
+                                FirebaseAuth.getInstance().currentUser?.uid == currentUserId) {
+                                decryptedE2eeMessages = decryptedE2eeMessages +
+                                    (decrypted.messageId to decrypted.plaintext)
+                            }
+                        }.addOnFailureListener { failure ->
+                            Log.w("KhahishE2EE", "Incoming encrypted message blocked: ${encryptedDoc.id}", failure)
+                        }
+                    }
+                }
+
                 messages = snapshot.documents.map { doc ->
+                    val isEncrypted = doc.getBoolean("e2ee") == true
                     MessageItem(
                         id = doc.id,
                         senderId = doc.getString("senderId") ?: "",
-                        text = doc.getString("text") ?: "",
-                        imageUrl = doc.getString("imageUrl") ?: "",
-                        mediaType = doc.getString("mediaType") ?: "text",
+                        text = if (isEncrypted) decryptedE2eeMessages[doc.id] ?: "Encrypted message" else doc.getString("text") ?: "",
+                        imageUrl = if (isEncrypted) "" else doc.getString("imageUrl") ?: "",
+                        mediaType = if (isEncrypted) "text" else doc.getString("mediaType") ?: "text",
                         timestamp = doc.getLong("timestamp") ?: 0L,
                         deliveredTo = doc.get("deliveredTo") as? List<String>
                             ?: emptyList(),
@@ -3528,7 +3567,7 @@ fun ConversationScreen(
                             ?: emptyList(),
                         expiresAt = doc.getLong("expiresAt") ?: 0L,
                         replyToMessageId = doc.getString("replyToMessageId") ?: "",
-                        replyToText = doc.getString("replyToText") ?: "",
+                        replyToText = if (isEncrypted) "" else doc.getString("replyToText") ?: "",
                         reactions = (doc.get("reactions") as? Map<*, *>)?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }?.toMap() ?: emptyMap(),
                         editedAt = doc.getLong("editedAt") ?: 0L,
                         starredBy = doc.get("starredBy") as? List<String> ?: emptyList(),
@@ -3548,6 +3587,11 @@ fun ConversationScreen(
                 // Sirf un messages par receipt update karein
                 // jin par current user ki receipt abhi maujood nahi.
                 snapshot.documents.forEach { doc ->
+                    // Do not mark an encrypted message delivered/read until its
+                    // authenticated sender identity and ciphertext have decrypted.
+                    if (doc.getBoolean("e2ee") == true && doc.id !in decryptedE2eeMessages) {
+                        return@forEach
+                    }
                     val senderId = doc.getString("senderId") ?: ""
                     val delivered = doc.get("deliveredTo") as? List<*>
                         ?: emptyList<Any>()
