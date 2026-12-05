@@ -378,6 +378,23 @@ test("ciphertext-only Olm messages are allowed while plaintext fields are reject
   await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-invalid-version"), {
     ...encrypted, e2eeVersion: 42
   }));
+
+  // Once encrypted, the body and protocol envelope cannot be converted back
+  // into a plaintext-editable record. Safe per-user metadata remains mutable.
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob/messages/olm-valid"), {
+    text: "plaintext injected after encryption",
+    editedAt: Date.now()
+  }));
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob/messages/olm-valid"), {
+    replyToText: "plaintext reply injected after encryption"
+  }));
+  await assertSucceeds(updateDoc(doc(db("bob"), "chats/alice_bob/messages/olm-valid"), {
+    reactions: { bob: "👍" }
+  }));
+  await assertSucceeds(updateDoc(doc(db("bob"), "chats/alice_bob/messages/olm-valid"), {
+    deliveredTo: ["bob"],
+    readBy: ["alice", "bob"]
+  }));
 });
 
 
