@@ -59,10 +59,19 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeRestor
 pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeExportSignedKeyBundle<'caller>(
     mut unowned_env: EnvUnowned<'caller>, _class: JClass<'caller>,
     encrypted_pickle: JString<'caller>, key_hex: JString<'caller>,
+    owner_uid: JString<'caller>, device_id: JString<'caller>,
 ) -> jstring {
     unowned_env.with_env(|env| -> jni::errors::Result<jstring> {
         let pickle_text = encrypted_pickle.try_to_string(env)?;
         let key_text = key_hex.try_to_string(env)?;
+        let owner_uid_text = owner_uid.try_to_string(env)?;
+        let device_id_text = device_id.try_to_string(env)?;
+        if owner_uid_text.is_empty() || owner_uid_text.len() > 128
+            || !owner_uid_text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || device_id_text.len() < 8 || device_id_text.len() > 80
+            || !device_id_text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(jni::errors::Error::JavaException);
+        }
         let key = parse_pickle_key(&key_text).map_err(|_| jni::errors::Error::JavaException)?;
         let pickle = AccountPickle::from_encrypted(&pickle_text, &key)
             .map_err(|_| jni::errors::Error::JavaException)?;
@@ -76,6 +85,8 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeExport
         // Sign the exact compact JSON bytes. The server must retain these bytes
         // verbatim and clients must verify them with this bundle's Ed25519 key.
         let payload = serde_json::json!({
+            "ownerUid": owner_uid_text,
+            "deviceId": device_id_text,
             "curve25519": identity.curve25519.to_base64(),
             "ed25519": identity.ed25519.to_base64(),
             "oneTimeKeys": otks,
