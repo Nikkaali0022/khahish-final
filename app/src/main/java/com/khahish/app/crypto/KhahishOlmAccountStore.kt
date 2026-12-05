@@ -278,7 +278,8 @@ class KhahishOlmAccountStore(
         sessionId: String,
         encryptedPickle: String,
         peerOwnerUid: String? = null,
-        peerDeviceId: String? = null
+        peerDeviceId: String? = null,
+        pendingMessage: E2eePendingMessageStore.PendingMessage? = null
     ) {
         require((peerOwnerUid == null) == (peerDeviceId == null)) {
             "Peer UID and device ID must be supplied together"
@@ -304,7 +305,15 @@ class KhahishOlmAccountStore(
             // Session pickle and its peer routing index commit together.
             editor.putString(peerSessionKey(scope, peerOwnerUid, peerDeviceId), sessionId)
         }
-        check(editor.commit()) { "Could not persist encrypted Olm session" }
+        if (pendingMessage != null) {
+            // The pending ciphertext record and ratchet pickle share this exact
+            // SharedPreferences editor/commit; neither can survive alone.
+            val outbox = E2eePendingMessageStore(appContext, preferenceFile)
+            check(outbox.stageEnqueue(editor, scope, pendingMessage)) {
+                "Pending message ID already exists; refusing to replace ciphertext"
+            }
+        }
+        check(editor.commit()) { "Could not persist encrypted Olm session and pending message" }
     }
 
     /** Returns the durable outbound session bound to this exact peer device. */
