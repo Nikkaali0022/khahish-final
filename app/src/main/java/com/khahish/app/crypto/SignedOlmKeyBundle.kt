@@ -67,6 +67,31 @@ object SignedOlmKeyBundle {
         return Verified(ownerUid, deviceId, curve, ed, keys, fallback, payload, signature, fingerprint)
     }
 
+    /**
+     * Revalidates a public Verified snapshot before sensitive operations. Data
+     * classes are caller-constructible/copyable, so never rely on the wrapper
+     * alone as proof that its fields still match the signed bytes.
+     */
+    fun revalidateSnapshot(snapshot: Verified): Verified {
+        val encoded = JSONObject()
+            .put("signedPayload", snapshot.signedPayload)
+            .put("signature", snapshot.signature)
+            .toString()
+        val checked = verify(
+            encoded,
+            expectedOwnerUid = snapshot.ownerUid,
+            expectedDeviceId = snapshot.deviceId
+        )
+        check(checked.identityFingerprint == snapshot.identityFingerprint &&
+            checked.curve25519 == snapshot.curve25519 &&
+            checked.ed25519 == snapshot.ed25519 &&
+            checked.oneTimeKeys == snapshot.oneTimeKeys &&
+            checked.fallbackKey == snapshot.fallbackKey) {
+            "Verified key bundle snapshot does not match its signed payload"
+        }
+        return checked
+    }
+
     private fun JSONArray.toSetStrings(): List<String> =
         (0 until length()).map { getString(it) }
 
