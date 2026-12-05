@@ -28,6 +28,14 @@ pickle keys, message plaintext, or ratchet secrets.
 - A device's identity fingerprint and creation time cannot be silently changed
   during an update. Register a new device ID for a new identity and require an
   explicit client-side trust/reverification flow.
+- OTK claims are stored at `e2eeDevices/{deviceId}/oneTimeKeyClaims/{sha256Hex}`.
+  A signed-in claimant can create a claim only once; claims are immutable and
+  cannot be deleted/released. The transaction uses a deterministic key ID so
+  concurrent claim attempts race on the same document and only one can win.
+- Client claim code verifies that the selected OTK is in the cryptographically
+  verified bundle. It must also be called only after the local identity-trust
+  gate. Firestore rules enforce append-only ownership/path fields, but cannot
+  verify the Olm signature or membership of the key in the signed bundle.
 - Server rules validate shape and ownership; they cannot verify Ed25519
   signatures. The client must call `SignedOlmKeyBundle.verify()` on the exact
   signed payload before using any key.
@@ -35,7 +43,10 @@ pickle keys, message plaintext, or ratchet secrets.
 ## Not yet implemented
 
 - Public publisher is implemented in `E2eeDeviceDirectory.publishOwnDevice()` and validates the local signature before writing; authenticated key fetch/trust UI and account/device lifecycle integration remain.
-- One-time-key claim/consume transaction and replenishment protocol.
+- OTK reservation primitive and append-only rules are now implemented. Still
+  required: wire reservation into outbound session creation, handle conflicts by
+  fetching a fresh bundle, replenish OTKs, and validate these rules with the
+  emulator suite.
 - First-contact verification UI, authenticated identity pinning, and identity
   change warnings.
 - Actual encryption before the Firestore message/outbox write and recipient
