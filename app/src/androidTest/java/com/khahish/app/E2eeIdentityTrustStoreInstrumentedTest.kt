@@ -21,8 +21,9 @@ class E2eeIdentityTrustStoreInstrumentedTest {
         val deviceId = "device_123456"
         val oldFingerprint = "a".repeat(64)
         val newFingerprint = "b".repeat(64)
+        val localUid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "signed-out"
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest((uid + "\u0000" + deviceId).toByteArray(Charsets.UTF_8))
+            .digest((localUid + "\u0000" + uid + "\u0000" + deviceId).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         val store = E2eeIdentityTrustStore(context, preferenceFile = prefsName)
 
