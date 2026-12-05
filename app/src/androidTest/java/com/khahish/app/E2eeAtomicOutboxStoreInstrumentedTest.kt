@@ -3,6 +3,7 @@ package com.khahish.app
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.khahish.app.crypto.E2eeMessageEnvelope
+import com.khahish.app.crypto.E2eePendingMessageStore
 import com.khahish.app.crypto.KhahishOlmAccountStore
 import java.util.UUID
 import org.junit.Assert.assertEquals
