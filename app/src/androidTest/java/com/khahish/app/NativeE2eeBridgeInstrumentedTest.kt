@@ -67,4 +67,34 @@ class NativeE2eeBridgeInstrumentedTest {
             vault.deleteKey(alias)
         }
     }
+    @Test
+    fun signedDeviceBundleVerifiesUidDeviceBindingAndPrekeys() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = "bundle-test-" + UUID.randomUUID().toString()
+        val deviceId = "test-device-" + UUID.randomUUID().toString().take(12)
+        val store = com.khahish.app.crypto.KhahishOlmAccountStore(
+            context, "e2ee_bundle_test_" + UUID.randomUUID().toString().replace("-", "")
+        )
+        try {
+            store.loadOrCreate(scope)
+            val signed = store.exportSignedPublicKeyBundle(scope, deviceId)
+            val verified = com.khahish.app.crypto.SignedOlmKeyBundle.verify(
+                signed, expectedOwnerUid = scope, expectedDeviceId = deviceId
+            )
+            assertTrue(verified.oneTimeKeys.isNotEmpty())
+            assertTrue(verified.fallbackKey != null)
+            assertFalse(verified.identityFingerprint.isBlank())
+            try {
+                com.khahish.app.crypto.SignedOlmKeyBundle.verify(
+                    signed, expectedOwnerUid = scope + "-wrong", expectedDeviceId = deviceId
+                )
+                throw AssertionError("Bundle must reject a mismatched authenticated UID")
+            } catch (_: IllegalArgumentException) {
+                // Expected strict UID binding rejection.
+            }
+        } finally {
+            store.deleteAccount(scope)
+        }
+    }
+
 }
