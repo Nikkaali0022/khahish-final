@@ -441,15 +441,30 @@ class KhahishOlmAccountStore(
     }
 
     private fun persistAccountBundle(scope: String, bundle: JSONObject) {
-        val blob = vault.encrypt(keyAlias(scope), bundle.toString().toByteArray(Charsets.UTF_8), associatedData(scope))
+        val editor = preferences.edit()
+        stageAccountBundle(editor, scope, bundle)
+        check(editor.commit()) {
+            "Could not persist encrypted Olm account state"
+        }
+    }
+
+    /** Adds an encrypted account pickle to a caller-owned atomic editor. */
+    private fun stageAccountBundle(
+        editor: android.content.SharedPreferences.Editor,
+        scope: String,
+        bundle: JSONObject
+    ) {
+        val blob = vault.encrypt(
+            keyAlias(scope),
+            bundle.toString().toByteArray(Charsets.UTF_8),
+            associatedData(scope)
+        )
         val outer = JSONObject()
             .put("v", blob.version)
             .put("iv", Base64.encodeToString(blob.iv, Base64.NO_WRAP))
             .put("ct", Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP))
         val encoded = Base64.encodeToString(outer.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        check(preferences.edit().putString(storageKey(scope), encoded).commit()) {
-            "Could not persist encrypted Olm account state"
-        }
+        editor.putString(storageKey(scope), encoded)
     }
 
     private fun sessionIndexKey(scope: String) = "sessions_" + digest(scope)
