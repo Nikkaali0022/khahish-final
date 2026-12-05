@@ -99,6 +99,21 @@ class KhahishOlmAccountStore(
         return OneTimeKeyPool(stored, unpublished)
     }
 
+    /**
+     * Persist Olm's published marker only after the signed bundle is committed
+     * remotely. A failed upload leaves the keys unpublished for safe retry.
+     */
+    @Synchronized
+    fun markOneTimeKeysAsPublished(accountScope: String) {
+        validateScope(accountScope)
+        val bundle = readAccountBundle(accountScope)
+        val updatedPickle = NativeE2eeBridge.nativeMarkOneTimeKeysAsPublished(
+            bundle.getString("pickle"), bundle.getString("pickleKey")
+        )
+        bundle.put("pickle", updatedPickle)
+        persistAccountBundle(accountScope, bundle)
+    }
+
     /** Public, identity-signed bundle for authenticated directory publication; private keys never leave the encrypted account pickle. */
     @Synchronized
     fun exportSignedPublicKeyBundle(accountScope: String, deviceId: String): String {
