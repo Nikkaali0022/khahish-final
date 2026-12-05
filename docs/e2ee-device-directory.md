@@ -34,7 +34,7 @@ pickle keys, message plaintext, or ratchet secrets.
 
 ## Not yet implemented
 
-- Kotlin Firestore publisher/fetcher and account/device lifecycle integration.
+- Public publisher is implemented in `E2eeDeviceDirectory.publishOwnDevice()` and validates the local signature before writing; authenticated key fetch/trust UI and account/device lifecycle integration remain.
 - One-time-key claim/consume transaction and replenishment protocol.
 - First-contact verification UI, authenticated identity pinning, and identity
   change warnings.
