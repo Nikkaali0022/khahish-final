@@ -76,11 +76,12 @@ class KhahishOlmAccountStore(
 
     /** Public, identity-signed bundle for authenticated directory publication; private keys never leave the encrypted account pickle. */
     @Synchronized
-    fun exportSignedPublicKeyBundle(accountScope: String): String {
+    fun exportSignedPublicKeyBundle(accountScope: String, deviceId: String): String {
         validateScope(accountScope)
         val bundle = readAccountBundle(accountScope)
         return NativeE2eeBridge.nativeExportSignedKeyBundle(
-            bundle.getString("pickle"), bundle.getString("pickleKey")
+            bundle.getString("pickle"), bundle.getString("pickleKey"),
+            accountScope, deviceId
         )
     }
 
