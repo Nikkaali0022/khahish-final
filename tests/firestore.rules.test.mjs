@@ -339,6 +339,46 @@ test("signed-in users may check an absent deterministic chat ID but cannot read 
   await assertFails(getDoc(doc(db("bob"), "chats/alice_carol")));
 });
 
+test("ciphertext-only Olm messages are allowed while plaintext fields are rejected", async () => {
+  await seed("chats/alice_bob", {
+    members: ["alice", "bob"],
+    isGroup: false,
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+
+  const encrypted = {
+    senderId: "alice",
+    imageUrl: "",
+    mediaType: "text",
+    timestamp: Date.now(),
+    deliveredTo: [],
+    readBy: ["alice"],
+    e2ee: true,
+    e2eeVersion: 1,
+    e2eeProtocol: "m.olm.v1",
+    senderDeviceId: "alice_device_01",
+    recipientDeviceId: "bob_device_0001",
+    olmSessionId: "session-unique-test",
+    olmCiphertext: '{"type":1,"body":"opaque-ciphertext"}'
+  };
+
+  await assertSucceeds(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-valid"), encrypted));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-plaintext"), {
+    ...encrypted, text: "plaintext must not be stored"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-reply-plaintext"), {
+    ...encrypted, replyToText: "plaintext reply preview"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-forged-sender"), {
+    ...encrypted, senderId: "bob"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-invalid-version"), {
+    ...encrypted, e2eeVersion: 42
+  }));
+});
+
 test("messages cannot be created while impersonating another chat member", async () => {
   await seed("chats/alice_bob", {
     members: ["alice", "bob"],
