@@ -57,4 +57,27 @@ class E2eeMessageEnvelopeInstrumentedTest {
             fail("Malformed Olm message should reject")
         } catch (expected: Exception) { }
     }
+
+    @Test
+    fun incomingOlmDispatcherDistinguishesPreKeyAndRatchetMessages() {
+        val preKey = E2eeMessageEnvelope.fromFirestoreFields(validFields())
+        assertEquals(1, preKey.messageKind())
+
+        val firstContact = E2eeMessageEnvelope.fromFirestoreFields(
+            validFields().apply { put("olmCiphertext", """{"type":0,"body":"pre-key-ciphertext"}""") }
+        )
+        assertEquals(0, firstContact.messageKind())
+    }
+
+    @Test
+    fun incomingOlmDispatcherRejectsUnsupportedMessageKinds() {
+        val invalid = E2eeMessageEnvelope.fromFirestoreFields(
+            validFields().apply { put("olmCiphertext", """{"type":9,"body":"unknown"}""") }
+        )
+        try {
+            invalid.messageKind()
+            fail("Unknown Olm message types must fail closed")
+        } catch (expected: IllegalArgumentException) { }
+    }
+
 }
