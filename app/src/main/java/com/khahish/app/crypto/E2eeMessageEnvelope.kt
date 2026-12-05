@@ -161,11 +161,9 @@ class E2eeIncomingMessageProcessor(
 
     /**
      * Idempotent receive path for both first-contact PreKey and established Olm ratchet messages.
-     * It persists the updated ratchet and encrypted local plaintext together;
-     * repeated Firestore snapshots return the stored plaintext without
-     * consuming the same ciphertext twice. First-contact PreKey envelopes
-     * intentionally remain on the older path until account-pickle, session,
-     * and inbox persistence can be committed as one transaction.
+     * It persists the updated account/session ratchet and encrypted local
+     * plaintext together; repeated Firestore snapshots return the stored
+     * plaintext without consuming the same ciphertext twice.
      */
     fun decryptAndStore(
         authenticatedRecipientUid: String,
