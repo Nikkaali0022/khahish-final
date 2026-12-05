@@ -100,4 +100,50 @@ class KhahishKeyVaultInstrumentedTest {
             // Expected: local key was deliberately deleted.
         }
     }
+    @Test
+    fun emptyPlaintextIsRejected() {
+        try {
+            vault.encrypt(alias, byteArrayOf(), "context".toByteArray())
+            throw AssertionError("Empty plaintext should not create an encrypted blob")
+        } catch (_: IllegalArgumentException) {
+            // Expected: caller must not persist an empty protocol-state blob.
+        }
+    }
+
+    @Test
+    fun unsupportedBlobVersionIsRejectedBeforeDecrypt() {
+        val encrypted = vault.encrypt(alias, "secret".toByteArray(), byteArrayOf(9))
+        val unsupported = encrypted.copy(version = encrypted.version + 1)
+
+        try {
+            vault.decrypt(alias, unsupported, byteArrayOf(9))
+            throw AssertionError("Unsupported blob version was accepted")
+        } catch (_: IllegalArgumentException) {
+            // Expected: versioned storage format must fail closed.
+        }
+    }
+
+    @Test
+    fun malformedIvIsRejectedBeforeDecrypt() {
+        val encrypted = vault.encrypt(alias, "secret".toByteArray(), byteArrayOf(9))
+        val malformed = encrypted.copy(iv = byteArrayOf(1, 2, 3))
+
+        try {
+            vault.decrypt(alias, malformed, byteArrayOf(9))
+            throw AssertionError("Malformed IV was accepted")
+        } catch (_: IllegalArgumentException) {
+            // Expected: AES-GCM IV length is validated.
+        }
+    }
+
+    @Test
+    fun invalidKeyAliasIsRejected() {
+        try {
+            vault.hasKey("../unexpected-alias")
+            throw AssertionError("Invalid alias was accepted")
+        } catch (_: IllegalArgumentException) {
+            // Expected: aliases are constrained to a safe character set.
+        }
+    }
+
 }

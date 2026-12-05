@@ -189,14 +189,14 @@ jobs:
       - name: Build Khahish APK
         run: |
           cd "$PROJECT_DIR"
-          gradle assembleDebug
+          gradle assembleDebug --stacktrace --info
 
       # Upload the installable APK immediately after a successful build.
       # Emulator instrumentation is reported separately because large APK installs
       # can fail in hosted emulators even when the APK itself builds successfully.
       - name: Run optional Android emulator instrumentation tests
         id: instrumentation
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_instrumentation_tests }}
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_instrumentation_tests) }}
         continue-on-error: true
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
