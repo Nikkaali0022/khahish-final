@@ -98,6 +98,7 @@ import com.khahish.app.crypto.KhahishOlmAccountStore
 import com.khahish.app.crypto.E2eeIdentityTrustStore
 import com.khahish.app.crypto.E2eeIncomingMessageProcessor
 import com.khahish.app.crypto.E2eeFirestoreIncomingMessageRepository
+import com.khahish.app.crypto.E2eePendingMessageUploader
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -360,6 +361,7 @@ class MainActivity : ComponentActivity() {
                     E2eeDeviceDirectory().publishOwnDevice(accountStore, uid, deviceId)
                         .addOnSuccessListener {
                             Log.i("KhahishE2EE", "Signed device directory published")
+                            uploadPendingE2eeMessages(uid, accountStore, 1)
                         }
                         .addOnFailureListener { error ->
                             Log.w("KhahishE2EE", "Device directory publish attempt $number failed", error)
@@ -379,6 +381,41 @@ class MainActivity : ComponentActivity() {
         }
 
         attempt(1)
+    }
+
+    /** Retry exact ciphertext already committed to the local Olm outbox after sign-in. */
+    private fun uploadPendingE2eeMessages(
+        uid: String,
+        accountStore: KhahishOlmAccountStore,
+        attempt: Int
+    ) {
+        if (FirebaseAuth.getInstance().currentUser?.uid != uid) return
+        try {
+            E2eePendingMessageUploader(accountStore.pendingMessageStore())
+                .uploadPending(uid)
+                .addOnSuccessListener { result ->
+                    if (result.acknowledgedMessages > 0) {
+                        Log.i("KhahishE2EE", "Uploaded ${result.acknowledgedMessages} queued encrypted message(s)")
+                    }
+                }
+                .addOnFailureListener { error ->
+                    Log.w("KhahishE2EE", "Encrypted outbox upload attempt $attempt failed", error)
+                    if (attempt < 5 && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                        val delayMs = 10_000L * (1L shl (attempt - 1))
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            uploadPendingE2eeMessages(uid, accountStore, attempt + 1)
+                        }, delayMs)
+                    }
+                }
+        } catch (error: Exception) {
+            Log.w("KhahishE2EE", "Encrypted outbox upload attempt $attempt could not start", error)
+            if (attempt < 5 && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                val delayMs = 10_000L * (1L shl (attempt - 1))
+                Handler(Looper.getMainLooper()).postDelayed({
+                    uploadPendingE2eeMessages(uid, accountStore, attempt + 1)
+                }, delayMs)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
