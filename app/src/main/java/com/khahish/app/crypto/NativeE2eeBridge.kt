@@ -12,6 +12,7 @@ object NativeE2eeBridge {
     external fun nativeCreateAccount(pickleKeyHex: String): String
     external fun nativeRestoreAccountIdentity(encryptedPickle: String, pickleKeyHex: String): String
     external fun nativeExportSignedKeyBundle(encryptedPickle: String, pickleKeyHex: String, ownerUid: String, deviceId: String): String
+    external fun nativeEnsureOneTimeKeys(encryptedPickle: String, pickleKeyHex: String, targetCount: Int): String
     external fun nativeVerifyEd25519Signature(publicKey: String, payload: String, signature: String): Boolean
 
     // Serialized Olm envelope and encrypted pickles are protocol state, not app-level plaintext storage.
