@@ -100,6 +100,7 @@ import com.khahish.app.crypto.E2eeIncomingMessageProcessor
 import com.khahish.app.crypto.E2eeFirestoreIncomingMessageRepository
 import com.khahish.app.crypto.E2eePendingMessageUploader
 import com.khahish.app.crypto.E2eeOutgoingMessageRepository
+import com.khahish.app.crypto.E2eeIdentityTrustStore
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -5797,15 +5798,63 @@ private fun sendChatMessage(
                     showToast(context, "This encrypted chat currently supports text messages without reply excerpts.")
                     return
                 }
-                E2eeOutgoingMessageRepository(context)
-                    .sendText(chatRef.id, recipientUid, messageText)
-                    .addOnSuccessListener {
-                        completeOnce()
-                        showToast(context, "Encrypted message sent securely")
+                val e2eeRepository = E2eeOutgoingMessageRepository(context)
+                fun sendAfterTrustConfirmation() {
+                    e2eeRepository.sendText(chatRef.id, recipientUid, messageText)
+                        .addOnSuccessListener {
+                            completeOnce()
+                            showToast(context, "Encrypted message sent securely")
+                        }
+                        .addOnFailureListener { error ->
+                            completeOnce()
+                            showToast(context, "Encrypted message remains queued for retry: ${error.message}")
+                        }
+                }
+                e2eeRepository.inspectRecipientDevices(recipientUid)
+                    .addOnSuccessListener { devices ->
+                        if (devices.size != 1) {
+                            completeOnce()
+                            showToast(context, "Secure send currently requires exactly one registered recipient device.")
+                            return@addOnSuccessListener
+                        }
+                        val device = devices.single()
+                        when (device.state) {
+                            E2eeIdentityTrustStore.State.TRUSTED -> sendAfterTrustConfirmation()
+                            E2eeIdentityTrustStore.State.KEY_CHANGED -> {
+                                completeOnce()
+                                showToast(context, "Recipient encryption identity changed. Verify it again before sending.")
+                            }
+                            E2eeIdentityTrustStore.State.FIRST_CONTACT -> {
+                                val fingerprint = device.fingerprint.chunked(4).joinToString(" ")
+                                    .uppercase(Locale.ROOT)
+                                android.app.AlertDialog.Builder(context)
+                                    .setTitle("Verify recipient encryption identity")
+                                    .setMessage(
+                                        "Recipient device: ${device.deviceId}\n\n" +
+                                            "Security fingerprint:\n$fingerprint\n\n" +
+                                            "Compare this entire fingerprint with the recipient using a separate trusted channel (for example, in person). Only confirm if every group matches. A valid server signature alone does not prove this is the person you intended."
+                                    )
+                                    .setPositiveButton("I verified this fingerprint") { _, _ ->
+                                        e2eeRepository.confirmFirstContact(
+                                            recipientUid,
+                                            device.deviceId,
+                                            device.fingerprint
+                                        ).addOnSuccessListener {
+                                            sendAfterTrustConfirmation()
+                                        }.addOnFailureListener { error ->
+                                            completeOnce()
+                                            showToast(context, "Identity verification failed: ${error.message}")
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel") { _, _ -> completeOnce() }
+                                    .setOnCancelListener { completeOnce() }
+                                    .show()
+                            }
+                        }
                     }
                     .addOnFailureListener { error ->
                         completeOnce()
-                        showToast(context, "Encrypted message remains queued for retry: ${error.message}")
+                        showToast(context, "Could not verify recipient encryption identity: ${error.message}")
                     }
                 return
             }
