@@ -51,8 +51,11 @@ object SignedOlmKeyBundle {
         val ed = body.getString("ed25519")
         require(curve.matches(KEY_PATTERN) && ed.matches(KEY_PATTERN)) { "Malformed identity key" }
         val otks = body.getJSONArray("oneTimeKeys")
-        require(otks.length() <= 100 && otks.length() == otks.toSetStrings().distinct().size) {
-            "Invalid one-time key list"
+        require(otks.length() in 1..100 && otks.length() == otks.toSetStrings().distinct().size) {
+            // Outbound-session creation currently requires a claimed OTK. Until
+            // fallback-key session creation is implemented, accepting an empty
+            // list here would create a "verified" but unusable recipient bundle.
+            "Recipient bundle must contain 1..100 unique one-time keys"
         }
         val keys = (0 until otks.length()).map { otks.getString(it) }
         require(keys.all { it.matches(KEY_PATTERN) }) { "Malformed one-time key" }
