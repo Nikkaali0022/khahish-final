@@ -3,7 +3,8 @@
 use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JClass, JString};
-use jni::sys::jstring;
+use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
+use vodozemac::{Ed25519PublicKey, Ed25519Signature};
 use vodozemac::olm::{Account, AccountPickle};
 
 fn parse_pickle_key(hex: &str) -> Result<[u8; 32], String> {
@@ -88,5 +89,27 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeExport
         }).to_string();
         let result = JString::from_str(env, &result_json)?;
         Ok(result.into_raw())
+    }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+
+/// Verify a signature over the exact payload bytes. Invalid input fails closed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeVerifyEd25519Signature<'caller>(
+    mut unowned_env: EnvUnowned<'caller>, _class: JClass<'caller>,
+    public_key: JString<'caller>, payload: JString<'caller>, signature: JString<'caller>,
+) -> jboolean {
+    unowned_env.with_env(|env| -> jni::errors::Result<jboolean> {
+        let key_text = public_key.try_to_string(env)?;
+        let payload_text = payload.try_to_string(env)?;
+        let signature_text = signature.try_to_string(env)?;
+        let valid = match Ed25519PublicKey::from_base64(&key_text) {
+            Ok(key) => match Ed25519Signature::from_base64(&signature_text) {
+                Ok(sig) => key.verify(payload_text.as_bytes(), &sig).is_ok(),
+                Err(_) => false,
+            },
+            Err(_) => false,
+        };
+        Ok(if valid { JNI_TRUE } else { JNI_FALSE })
     }).resolve::<ThrowRuntimeExAndDefault>()
 }
