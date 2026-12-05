@@ -1,0 +1,62 @@
+package com.khahish.app.crypto
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+
+/**
+ * Strict client-side validation for the signed public portion of an Olm device bundle.
+ * Verification proves the bundle was signed by its embedded identity; the caller must
+ * separately bind/trust that identity to the authenticated UID + device ID.
+ */
+object SignedOlmKeyBundle {
+    data class Verified(
+        val curve25519: String,
+        val ed25519: String,
+        val oneTimeKeys: List<String>,
+        val fallbackKey: String?,
+        val signedPayload: String,
+        val signature: String,
+        val identityFingerprint: String
+    )
+
+    fun verify(encodedBundle: String): Verified {
+        require(encodedBundle.length in 1..32_768) { "Key bundle size is invalid" }
+        val outer = JSONObject(encodedBundle)
+        require(outer.keys().asSequence().toSet() == setOf("signedPayload", "signature")) {
+            "Unexpected signed bundle fields"
+        }
+        val payload = outer.getString("signedPayload")
+        val signature = outer.getString("signature")
+        require(payload.length in 1..24_000 && signature.length in 1..256)
+        val body = JSONObject(payload)
+        require(body.keys().asSequence().toSet() ==
+            setOf("curve25519", "ed25519", "oneTimeKeys", "fallbackKey", "algorithm")) {
+            "Unexpected signed payload fields"
+        }
+        require(body.getString("algorithm") == "m.olm.v1") { "Unsupported Olm algorithm" }
+        val curve = body.getString("curve25519")
+        val ed = body.getString("ed25519")
+        require(curve.matches(KEY_PATTERN) && ed.matches(KEY_PATTERN)) { "Malformed identity key" }
+        val otks = body.getJSONArray("oneTimeKeys")
+        require(otks.length() <= 100 && otks.length() == otks.toSetStrings().distinct().size) {
+            "Invalid one-time key list"
+        }
+        val keys = (0 until otks.length()).map { otks.getString(it) }
+        require(keys.all { it.matches(KEY_PATTERN) }) { "Malformed one-time key" }
+        val fallback = if (body.isNull("fallbackKey")) null else body.getString("fallbackKey")
+        require(fallback == null || fallback.matches(KEY_PATTERN)) { "Malformed fallback key" }
+        check(NativeE2eeBridge.nativeVerifyEd25519Signature(ed, payload, signature)) {
+            "Key bundle signature is invalid"
+        }
+        val fingerprint = MessageDigest.getInstance("SHA-256")
+            .digest((curve + ":" + ed).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return Verified(curve, ed, keys, fallback, payload, signature, fingerprint)
+    }
+
+    private fun JSONArray.toSetStrings(): List<String> =
+        (0 until length()).map { getString(it) }
+
+    private val KEY_PATTERN = Regex("^[A-Za-z0-9+/]{43}=$")
+}
