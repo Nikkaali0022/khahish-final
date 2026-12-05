@@ -6,6 +6,7 @@ import com.khahish.app.crypto.NativeE2eeBridge
 import java.util.UUID
 import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
