@@ -74,6 +74,16 @@ class KhahishOlmAccountStore(
     }
 
 
+    /** Public, identity-signed bundle for authenticated directory publication; private keys never leave the encrypted account pickle. */
+    @Synchronized
+    fun exportSignedPublicKeyBundle(accountScope: String): String {
+        validateScope(accountScope)
+        val bundle = readAccountBundle(accountScope)
+        return NativeE2eeBridge.nativeExportSignedKeyBundle(
+            bundle.getString("pickle"), bundle.getString("pickleKey")
+        )
+    }
+
     data class EncryptedText(val sessionId: String, val olmEnvelopeJson: String)
 
     /** Creates a protocol ciphertext and persists its ratchet state before returning it. */
