@@ -24,7 +24,8 @@ class E2eePendingMessageStore(
         val messageId: String,
         val chatId: String,
         val createdAtMillis: Long,
-        val envelopes: List<E2eeMessageEnvelope>
+        val envelopes: List<E2eeMessageEnvelope>,
+        val localPlaintext: String? = null
     )
 
     private val appContext = context.applicationContext
@@ -66,6 +67,7 @@ class E2eePendingMessageStore(
             .put("messageId", message.messageId)
             .put("chatId", message.chatId)
             .put("createdAtMillis", message.createdAtMillis)
+            .put("localPlaintext", message.localPlaintext ?: JSONObject.NULL)
             .put("envelopes", JSONArray().apply {
                 message.envelopes.forEach { envelope ->
                     put(JSONObject()
@@ -125,7 +127,8 @@ class E2eePendingMessageStore(
             messageId = payload.getString("messageId"),
             chatId = payload.getString("chatId"),
             createdAtMillis = payload.getLong("createdAtMillis"),
-            envelopes = envelopes
+            envelopes = envelopes,
+            localPlaintext = if (payload.isNull("localPlaintext")) null else payload.getString("localPlaintext")
         )
         check(result.messageId == messageId) { "Pending-message identity mismatch" }
         validateMessage(result)
@@ -168,6 +171,11 @@ class E2eePendingMessageStore(
         require(message.createdAtMillis >= 0) { "Invalid pending-message timestamp" }
         require(message.envelopes.isNotEmpty() && message.envelopes.size <= 100) {
             "Pending message must contain 1..100 encrypted device envelopes"
+        }
+        require(message.localPlaintext == null ||
+            (message.localPlaintext.isNotEmpty() &&
+                message.localPlaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024)) {
+            "Invalid local-only plaintext cache size"
         }
         require(message.envelopes.map { it.recipientDeviceId }.distinct().size == message.envelopes.size) {
             "Pending message contains duplicate recipient devices"

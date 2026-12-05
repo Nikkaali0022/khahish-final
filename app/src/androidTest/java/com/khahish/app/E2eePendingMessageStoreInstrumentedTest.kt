@@ -31,7 +31,8 @@ class E2eePendingMessageStoreInstrumentedTest {
             messageId = messageId,
             chatId = "chat-account-a",
             createdAtMillis = 123456789L,
-            envelopes = listOf(envelope)
+            envelopes = listOf(envelope),
+            localPlaintext = "sender-only local message copy"
         )
         val store = E2eePendingMessageStore(context, prefsName)
 
@@ -46,6 +47,8 @@ class E2eePendingMessageStoreInstrumentedTest {
             val recreated = E2eePendingMessageStore(context, prefsName)
             val restored = recreated.get(accountA, messageId)
             assertEquals(pending, restored)
+            val rawPreferences = context.getSharedPreferences(prefsName, 0).all.values.joinToString("|")
+            assertFalse("Local plaintext must not be visible in SharedPreferences", rawPreferences.contains("sender-only local message copy"))
             assertEquals(pending.envelopes.single().olmMessageJson, restored?.envelopes?.single()?.olmMessageJson)
             assertNull("Another account must not see this queue record", recreated.get(accountB, messageId))
             assertEquals(1, recreated.list(accountA).size)

@@ -231,7 +231,8 @@ class KhahishOlmAccountStore(
             messageId = messageId,
             chatId = chatId,
             createdAtMillis = createdAtMillis,
-            envelopes = listOf(envelope)
+            envelopes = listOf(envelope),
+            localPlaintext = plaintext
         )
         saveSession(
             accountScope,

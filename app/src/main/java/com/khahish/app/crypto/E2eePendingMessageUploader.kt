@@ -1,6 +1,7 @@
 package com.khahish.app.crypto
 
 import com.khahish.app.KhahishPushClient
+import java.security.MessageDigest
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
@@ -18,7 +19,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 class E2eePendingMessageUploader(
     private val outbox: E2eePendingMessageStore,
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
-    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance()
+    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(),
+    private val localMessageStore: E2eeIncomingMessageStore? = null
 ) {
     data class UploadSummary(val acknowledgedMessages: Int)
 
@@ -53,6 +55,7 @@ class E2eePendingMessageUploader(
         require(accountScope == uid) { "Outbox scope does not match signed-in account" }
         val pending = outbox.get(accountScope, messageId)
             ?: throw IllegalArgumentException("Encrypted message is not present in the durable outbox")
+        persistLocalSentCopies(accountScope, pending)
         return uploadOne(uid, pending).continueWith { uploaded ->
             uploaded.getResult(Exception::class.java)
             // The push worker sends a generic notification body and never reads
@@ -63,6 +66,56 @@ class E2eePendingMessageUploader(
                 "Server acknowledged the encrypted message but its local queue record could not be removed"
             }
             null
+        }
+    }
+
+    /**
+     * Rebuild sender-side local message history from the encrypted outbox after
+     * process death. The local plaintext remains encrypted by Android Keystore
+     * and is never added to the Firestore document.
+     */
+    private fun persistLocalSentCopies(
+        accountScope: String,
+        pending: E2eePendingMessageStore.PendingMessage
+    ) {
+        val plaintext = pending.localPlaintext ?: return
+        val store = localMessageStore
+            ?: throw IllegalStateException("Local encrypted message cache is unavailable")
+        pending.envelopes.forEach { envelope ->
+            val documentId = "${pending.messageId}_${envelope.recipientDeviceId}"
+            val ciphertextHash = MessageDigest.getInstance("SHA-256")
+                .digest(envelope.olmMessageJson.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val existing = store.get(accountScope, documentId)
+            if (existing != null) {
+                check(existing.chatId == pending.chatId &&
+                    existing.senderUid == accountScope &&
+                    existing.senderDeviceId == envelope.senderDeviceId &&
+                    existing.sessionId == envelope.sessionId &&
+                    existing.ciphertextSha256 == ciphertextHash &&
+                    existing.plaintext == plaintext) {
+                    "Local sent-message cache conflicts with the durable ciphertext"
+                }
+            } else {
+                store.store(
+                    accountScope,
+                    E2eeIncomingMessageStore.IncomingMessage(
+                        messageId = documentId,
+                        chatId = pending.chatId,
+                        senderUid = accountScope,
+                        senderDeviceId = envelope.senderDeviceId,
+                        sessionId = envelope.sessionId,
+                        ciphertextSha256 = ciphertextHash,
+                        plaintext = plaintext,
+                        receivedAtMillis = pending.createdAtMillis
+                    )
+                )
+                val saved = store.get(accountScope, documentId)
+                check(saved != null && saved.ciphertextSha256 == ciphertextHash &&
+                    saved.plaintext == plaintext && saved.chatId == pending.chatId) {
+                    "Could not verify persisted local sent-message cache"
+                }
+            }
         }
     }
 

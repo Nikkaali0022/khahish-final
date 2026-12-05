@@ -82,7 +82,8 @@ class E2eeFirstContactCoordinator(
                         messageId = pendingMessageId!!,
                         chatId = chatId,
                         createdAtMillis = createdAtMillis!!,
-                        envelopes = listOf(envelope)
+                        envelopes = listOf(envelope),
+                        localPlaintext = plaintext
                     )
                 } else null
             ))

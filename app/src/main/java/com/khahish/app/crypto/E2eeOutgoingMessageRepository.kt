@@ -5,7 +5,6 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import java.util.UUID
-import java.security.MessageDigest
 
 /**
  * One-to-one encrypted text send boundary.
@@ -41,7 +40,8 @@ class E2eeOutgoingMessageRepository(
     private val uploader = E2eePendingMessageUploader(
         accountStore.pendingMessageStore(),
         auth = auth,
-        firestore = firestore
+        firestore = firestore,
+        localMessageStore = sentMessageStore
     )
 
     data class DeviceTrustPrompt(
@@ -49,33 +49,6 @@ class E2eeOutgoingMessageRepository(
         val fingerprint: String,
         val state: E2eeIdentityTrustStore.State
     )
-
-    private fun persistLocalSentCopy(
-        accountScope: String,
-        chatId: String,
-        messageId: String,
-        createdAtMillis: Long,
-        plaintext: String,
-        envelope: E2eeMessageEnvelope
-    ) {
-        val firestoreDocumentId = "${messageId}_${envelope.recipientDeviceId}"
-        val ciphertextHash = MessageDigest.getInstance("SHA-256")
-            .digest(envelope.olmMessageJson.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        sentMessageStore.store(
-            accountScope,
-            E2eeIncomingMessageStore.IncomingMessage(
-                messageId = firestoreDocumentId,
-                chatId = chatId,
-                senderUid = accountScope,
-                senderDeviceId = envelope.senderDeviceId,
-                sessionId = envelope.sessionId,
-                ciphertextSha256 = ciphertextHash,
-                plaintext = plaintext,
-                receivedAtMillis = createdAtMillis
-            )
-        )
-    }
 
     /**
      * Returns authenticated device fingerprints and local trust state.
@@ -153,6 +126,11 @@ class E2eeOutgoingMessageRepository(
             check(members.size == 2 && senderUid in members && recipientUid in members) {
                 "Encrypted Olm text is supported only for this one-to-one chat's members"
             }
+            val consentedMembers = (chat.get("e2eeEnabledBy") as? List<*>)
+                ?.filterIsInstance<String>() ?: emptyList()
+            check(chat.getBoolean("e2eeEnabled") == true && consentedMembers.containsAll(members)) {
+                "Both chat members must independently enable end-to-end encryption first"
+            }
             check(chat.getBoolean("isGroup") != true) {
                 "Encrypted Olm text is not enabled for group chats"
             }
@@ -162,7 +140,13 @@ class E2eeOutgoingMessageRepository(
             directory.publishOwnDevice(accountStore, senderUid, deviceId)
                 .continueWithTask { published ->
                     published.getResult(Exception::class.java)
-                    directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
+                    directory.fetchDeviceBundles(senderUid).continueWithTask { ownDevicesTask ->
+                        val ownDevices = ownDevicesTask.getResult(Exception::class.java)
+                            ?: throw IllegalStateException("Sender device lookup returned no result")
+                        check(ownDevices.size == 1 && ownDevices.single().deviceId == deviceId) {
+                            "Secure text sending currently requires exactly one registered device on the sender account"
+                        }
+                        directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
                         val devices = devicesTask.getResult(Exception::class.java)
                             ?: throw IllegalStateException("Recipient device lookup returned no result")
                         check(devices.isNotEmpty()) {
@@ -188,8 +172,7 @@ class E2eeOutgoingMessageRepository(
                                 createdAtMillis = sentAt,
                                 plaintext = plaintext
                             )
-                            persistLocalSentCopy(senderUid, chatId, messageId, sentAt, plaintext, envelope)
-                            uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
+                                            uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
                                 uploaded.getResult(Exception::class.java)
                                 SendResult(messageId, sentAt)
                             }
@@ -205,12 +188,12 @@ class E2eeOutgoingMessageRepository(
                             ).continueWithTask { encrypted ->
                                 val envelope = encrypted.getResult(Exception::class.java)
                                     ?: throw IllegalStateException("First-contact encryption returned no envelope")
-                                persistLocalSentCopy(senderUid, chatId, messageId, sentAt, plaintext, envelope)
                                 uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
                                     uploaded.getResult(Exception::class.java)
                                     SendResult(messageId, sentAt)
                                 }
                             }
+                        }
                         }
                     }
                 }

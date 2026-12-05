@@ -394,8 +394,10 @@ class MainActivity : ComponentActivity() {
     ) {
         if (FirebaseAuth.getInstance().currentUser?.uid != uid) return
         try {
-            E2eePendingMessageUploader(accountStore.pendingMessageStore())
-                .uploadPending(uid)
+            E2eePendingMessageUploader(
+                accountStore.pendingMessageStore(),
+                localMessageStore = E2eeIncomingMessageStore(this)
+            ).uploadPending(uid)
                 .addOnSuccessListener { result ->
                     if (result.acknowledgedMessages > 0) {
                         Log.i("KhahishE2EE", "Uploaded ${result.acknowledgedMessages} queued encrypted message(s)")
@@ -5959,7 +5961,8 @@ private fun sendChatMessage(
                                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                                     try {
                                         E2eePendingMessageUploader(
-                                            KhahishOlmAccountStore(context).pendingMessageStore()
+                                            KhahishOlmAccountStore(context).pendingMessageStore(),
+                                            localMessageStore = E2eeIncomingMessageStore(context)
                                         ).uploadPending(senderId)
                                             .addOnFailureListener { retryQueuedOutbox(attempt + 1) }
                                     } catch (_: Exception) {
