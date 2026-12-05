@@ -99,6 +99,22 @@ class KhahishOlmAccountStore(
         return OneTimeKeyPool(stored, unpublished)
     }
 
+    /**
+     * Acknowledge public OTK publication only after the directory write succeeds.
+     * vodozemac updates its account pickle; persist that new ratchet/account state
+     * under Android Keystore immediately so published keys are not re-advertised.
+     */
+    @Synchronized
+    fun markOneTimeKeysPublished(accountScope: String) {
+        validateScope(accountScope)
+        val bundle = readAccountBundle(accountScope)
+        val updatedPickle = NativeE2eeBridge.nativeMarkKeysAsPublished(
+            bundle.getString("pickle"), bundle.getString("pickleKey")
+        )
+        bundle.put("pickle", updatedPickle)
+        persistAccountBundle(accountScope, bundle)
+    }
+
     /** Public, identity-signed bundle for authenticated directory publication; private keys never leave the encrypted account pickle. */
     @Synchronized
     fun exportSignedPublicKeyBundle(accountScope: String, deviceId: String): String {
