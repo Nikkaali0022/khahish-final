@@ -158,24 +158,3 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeEnsure
         Ok(result.into_raw())
     }).resolve::<ThrowRuntimeExAndDefault>()
 }
-
-/// Mark the currently published OTKs/fallback key in the local Olm account.
-/// Only call after the public signed bundle has been committed to the directory.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeMarkOneTimeKeysAsPublished<'caller>(
-    mut unowned_env: EnvUnowned<'caller>, _class: JClass<'caller>,
-    encrypted_pickle: JString<'caller>, key_hex: JString<'caller>,
-) -> jstring {
-    unowned_env.with_env(|env| -> jni::errors::Result<jstring> {
-        let pickle_text = encrypted_pickle.try_to_string(env)?;
-        let key_text = key_hex.try_to_string(env)?;
-        let key = parse_pickle_key(&key_text).map_err(|_| jni::errors::Error::JavaException)?;
-        let pickle = AccountPickle::from_encrypted(&pickle_text, &key)
-            .map_err(|_| jni::errors::Error::JavaException)?;
-        let mut account: Account = pickle.into();
-        account.mark_keys_as_published();
-        let updated_pickle = account.pickle().encrypt(&key);
-        let result = JString::from_str(env, &updated_pickle)?;
-        Ok(result.into_raw())
-    }).resolve::<ThrowRuntimeExAndDefault>()
-}
