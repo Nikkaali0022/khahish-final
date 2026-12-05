@@ -12,9 +12,8 @@ import java.security.MessageDigest
  * Keystore-encrypted local queue for already-created Olm envelopes.
  *
  * Retries read and resend the exact stored ciphertext; they must never invoke
- * the Olm ratchet again for the same logical message. This store is groundwork
- * only: callers must not enable the live composer until encryption + enqueue
- * are made one atomic operation with the ratchet-state commit.
+ * the Olm ratchet again for the same logical message. Live send paths commit
+ * this encrypted record in the same local transaction as the advanced ratchet.
  */
 class E2eePendingMessageStore(
     context: Context,

@@ -105,7 +105,8 @@ class E2eeFirstContactCoordinator(
         plaintext: String,
         senderDeviceId: String? = null,
         pendingMessageId: String? = null,
-        createdAtMillis: Long? = null
+        createdAtMillis: Long? = null,
+        expiresAtMillis: Long? = null
     ): Task<KhahishOlmAccountStore.EncryptedText> {
         val checked = SignedOlmKeyBundle.revalidateSnapshot(recipient)
         require(checked.oneTimeKeys.isNotEmpty()) {
