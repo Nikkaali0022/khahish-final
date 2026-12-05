@@ -183,7 +183,7 @@ jobs:
       - name: Build Khahish APK
         run: |
           cd "$PROJECT_DIR"
-          gradle assembleDebug --stacktrace --info
+          gradle assembleDebug :app:compileDebugAndroidTestKotlin --stacktrace --info
 
       # Emulator instrumentation is intentionally omitted to keep CI fast.
       # NEW STEP: Print SHA-1 and SHA-256 fingerprints
