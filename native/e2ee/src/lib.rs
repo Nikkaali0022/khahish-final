@@ -23,3 +23,4 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeBuildI
 
 #[cfg(test)]
 mod account_lifecycle_tests;
+mod jni_account;
