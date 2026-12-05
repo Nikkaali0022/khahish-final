@@ -44,4 +44,43 @@ mod tests {
 
         assert!(AccountPickle::from_encrypted(&encrypted_pickle, &wrong_key).is_err());
     }
+
+    #[test]
+    fn publication_state_only_changes_after_explicit_mark_and_keeps_private_keys() {
+        let mut account = Account::new();
+        account.generate_one_time_keys(8);
+        account.generate_fallback_key();
+
+        // Before the server confirms publication, all generated public keys
+        // are returned for upload and remain unpublished in the local pickle.
+        assert_eq!(account.one_time_keys().len(), 8);
+        assert_eq!(account.fallback_key().len(), 1);
+
+        let first_pickle = account.pickle().encrypt(&TEST_PICKLE_KEY);
+        let restored: Account = AccountPickle::from_encrypted(
+            &first_pickle, &TEST_PICKLE_KEY
+        ).expect("pre-publication state roundtrips").into();
+        assert_eq!(restored.one_time_keys().len(), 8);
+        assert_eq!(restored.fallback_key().len(), 1);
+
+        // Only the caller's post-server-ack action marks keys published.
+        account.mark_keys_as_published();
+        assert!(account.one_time_keys().is_empty());
+        assert!(account.fallback_key().is_empty());
+        assert_eq!(account.stored_one_time_key_count(), 8);
+
+        let published_pickle = account.pickle().encrypt(&TEST_PICKLE_KEY);
+        let restored: Account = AccountPickle::from_encrypted(
+            &published_pickle, &TEST_PICKLE_KEY
+        ).expect("published state roundtrips").into();
+        assert!(restored.one_time_keys().is_empty());
+        assert_eq!(restored.stored_one_time_key_count(), 8);
+
+        // Replenishment creates a distinct unpublished batch without
+        // re-advertising the already-published keys.
+        account.generate_one_time_keys(4);
+        assert_eq!(account.one_time_keys().len(), 4);
+        assert_eq!(account.stored_one_time_key_count(), 12);
+    }
+
 }
