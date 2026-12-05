@@ -20,11 +20,15 @@ class E2eeOneTimeKeyClaim(
 ) {
     fun claim(
         verifiedBundle: SignedOlmKeyBundle.Verified,
-        oneTimeKey: String
+        oneTimeKey: String,
+        chatId: String
     ): Task<Void> {
         val claimantUid = auth.currentUser?.uid
             ?: throw IllegalStateException("Sign in before claiming an Olm one-time key")
         require(verifiedBundle.ownerUid.isNotBlank())
+        require(chatId.isNotBlank() && chatId.length <= 128 && !chatId.contains('/')) {
+            "Invalid chat ID for OTK reservation"
+        }
         require(verifiedBundle.deviceId.matches(DEVICE_ID_PATTERN))
         require(claimantUid != verifiedBundle.ownerUid) {
             "Do not claim a one-time key from your own device"
@@ -35,6 +39,7 @@ class E2eeOneTimeKeyClaim(
         }
 
         val keyId = sha256Hex(oneTimeKey)
+        val chatRef = firestore.collection("chats").document(chatId)
         val claimRef = firestore.collection("users")
             .document(verifiedBundle.ownerUid)
             .collection("e2eeDevices")
@@ -43,6 +48,14 @@ class E2eeOneTimeKeyClaim(
             .document(keyId)
 
         return firestore.runTransaction { transaction ->
+            val chat = transaction.get(chatRef)
+            check(chat.exists()) { "Chat does not exist; cannot reserve an OTK" }
+            val members = chat.get("members") as? List<*>
+            check(members != null && members.size == 2
+                && members.contains(claimantUid) && members.contains(verifiedBundle.ownerUid)
+                && chat.getBoolean("isGroup") != true) {
+                "OTK reservation must be for the authenticated user's one-to-one chat"
+            }
             val existing = transaction.get(claimRef)
             check(!existing.exists()) {
                 "This Olm one-time key has already been claimed; fetch a fresh bundle"
@@ -51,6 +64,7 @@ class E2eeOneTimeKeyClaim(
                 "ownerUid" to verifiedBundle.ownerUid,
                 "deviceId" to verifiedBundle.deviceId,
                 "keyId" to keyId,
+                "chatId" to chatId,
                 "claimantUid" to claimantUid,
                 "createdAt" to FieldValue.serverTimestamp()
             ))
