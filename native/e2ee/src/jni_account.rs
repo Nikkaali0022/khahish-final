@@ -3,6 +3,7 @@
 use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JClass, JString};
+use jni::sys::jint;
 use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
 use vodozemac::{Ed25519PublicKey, Ed25519Signature};
 use vodozemac::olm::{Account, AccountPickle};
@@ -124,3 +125,37 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeVerify
         Ok(if valid { JNI_TRUE } else { JNI_FALSE })
     }).resolve::<ThrowRuntimeExAndDefault>()
 }
+
+/// Ensure the local account has a bounded pool of stored OTKs.
+/// The updated pickle is encrypted with the account pickle key and must still
+/// be wrapped by Android Keystore before persistence.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeEnsureOneTimeKeys<'caller>(
+    mut unowned_env: EnvUnowned<'caller>, _class: JClass<'caller>,
+    encrypted_pickle: JString<'caller>, key_hex: JString<'caller>, target_count: jint,
+) -> jstring {
+    unowned_env.with_env(|env| -> jni::errors::Result<jstring> {
+        if target_count < 1 || target_count > 100 {
+            return Err(jni::errors::Error::JavaException);
+        }
+        let pickle_text = encrypted_pickle.try_to_string(env)?;
+        let key_text = key_hex.try_to_string(env)?;
+        let key = parse_pickle_key(&key_text).map_err(|_| jni::errors::Error::JavaException)?;
+        let pickle = AccountPickle::from_encrypted(&pickle_text, &key)
+            .map_err(|_| jni::errors::Error::JavaException)?;
+        let mut account: Account = pickle.into();
+        let stored_before = account.stored_one_time_key_count();
+        if stored_before < target_count as usize {
+            account.generate_one_time_keys(target_count as usize - stored_before);
+        }
+        let updated_pickle = account.pickle().encrypt(&key);
+        let json = serde_json::json!({
+            "pickle": updated_pickle,
+            "storedCount": account.stored_one_time_key_count(),
+            "unpublishedCount": account.one_time_keys().len()
+        }).to_string();
+        let result = JString::from_str(env, &json)?;
+        Ok(result.into_raw())
+    }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
