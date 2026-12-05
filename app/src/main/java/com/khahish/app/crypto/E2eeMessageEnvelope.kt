@@ -101,14 +101,14 @@ data class E2eeMessageEnvelope(
  */
 class E2eeIncomingMessageProcessor(
     private val accountStore: KhahishOlmAccountStore,
+    private val trustStore: E2eeIdentityTrustStore,
     private val auth: com.google.firebase.auth.FirebaseAuth = com.google.firebase.auth.FirebaseAuth.getInstance()
 ) {
     fun decrypt(
         authenticatedRecipientUid: String,
         currentDeviceId: String,
         authenticatedSenderUid: String,
-        authenticatedSenderDeviceId: String,
-        senderCurve25519: String,
+        senderBundleSnapshot: SignedOlmKeyBundle.Verified,
         envelope: E2eeMessageEnvelope
     ): String {
         require(authenticatedRecipientUid.isNotBlank()) { "Missing authenticated recipient" }
@@ -118,18 +118,31 @@ class E2eeIncomingMessageProcessor(
         require(authenticatedSenderUid.isNotBlank() && authenticatedSenderUid != authenticatedRecipientUid) {
             "Invalid authenticated sender"
         }
-        require(authenticatedSenderDeviceId.matches(DEVICE_ID_PATTERN) &&
-            authenticatedSenderDeviceId == envelope.senderDeviceId) {
-            "Encrypted message sender device does not match authenticated sender"
+        val senderBundle = SignedOlmKeyBundle.revalidateSnapshot(senderBundleSnapshot)
+        require(senderBundle.ownerUid == authenticatedSenderUid &&
+            senderBundle.deviceId == envelope.senderDeviceId) {
+            "Encrypted message sender device does not match its verified signed identity"
         }
-        require(currentDeviceId == envelope.recipientDeviceId) {
+        require(currentDeviceId.matches(DEVICE_ID_PATTERN) &&
+            currentDeviceId == envelope.recipientDeviceId) {
             "Encrypted message targets another device"
         }
-        require(senderCurve25519.matches(CURVE_KEY_PATTERN)) { "Invalid sender identity key" }
+        val trust = trustStore.inspect(
+            senderBundle.ownerUid, senderBundle.deviceId, senderBundle.identityFingerprint
+        )
+        check(trust.state == E2eeIdentityTrustStore.State.TRUSTED) {
+            when (trust.state) {
+                E2eeIdentityTrustStore.State.FIRST_CONTACT ->
+                    "Sender identity must be explicitly verified and pinned before decryption"
+                E2eeIdentityTrustStore.State.KEY_CHANGED ->
+                    "Sender identity changed; incoming encrypted message is blocked"
+                E2eeIdentityTrustStore.State.TRUSTED -> "Trusted"
+            }
+        }
         val kind = envelope.messageKind()
         return if (kind == PREKEY_MESSAGE) {
             val accepted = accountStore.acceptPreKeyMessage(
-                authenticatedRecipientUid, senderCurve25519, envelope.olmMessageJson
+                authenticatedRecipientUid, senderBundle.curve25519, envelope.olmMessageJson
             )
             check(accepted.first == envelope.sessionId) {
                 "Olm pre-key message session does not match its authenticated envelope"
@@ -144,7 +157,6 @@ class E2eeIncomingMessageProcessor(
 
     private companion object {
         const val PREKEY_MESSAGE = 0
-        private val CURVE_KEY_PATTERN = Regex("^[A-Za-z0-9+/]{43}=$")
         private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,80}$")
     }
 }
