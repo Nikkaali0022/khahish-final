@@ -297,6 +297,70 @@ class KhahishOlmAccountStore(
         return plaintext
     }
 
+    /**
+     * Decrypts a normal ratchet message exactly once and atomically stores the
+     * advanced receive session plus its Keystore-encrypted local plaintext.
+     * Duplicate Firestore snapshots return the previously stored plaintext
+     * without advancing the Olm ratchet a second time.
+     */
+    @Synchronized
+    fun decryptTextAndStoreIncoming(
+        accountScope: String,
+        sessionId: String,
+        olmEnvelopeJson: String,
+        messageId: String,
+        chatId: String,
+        senderUid: String,
+        senderDeviceId: String,
+        receivedAtMillis: Long
+    ): String {
+        validateScope(accountScope)
+        require(sessionId.isNotBlank() && sessionId.length <= 256)
+        val ciphertextHash = MessageDigest.getInstance("SHA-256")
+            .digest(olmEnvelopeJson.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val inbox = E2eeIncomingMessageStore(appContext, preferenceFile)
+        val previous = inbox.get(accountScope, messageId)
+        if (previous != null) {
+            check(previous.chatId == chatId && previous.senderUid == senderUid &&
+                previous.senderDeviceId == senderDeviceId && previous.sessionId == sessionId &&
+                previous.ciphertextSha256 == ciphertextHash) {
+                "Incoming message ID was reused with different authenticated ciphertext"
+            }
+            return previous.plaintext
+        }
+
+        val session = readSession(accountScope, sessionId)
+        val bundle = readAccountBundle(accountScope)
+        val result = JSONObject(NativeE2eeBridge.nativeDecryptOlmMessage(
+            session, bundle.getString("pickleKey"), olmEnvelopeJson
+        ))
+        check(result.getString("sessionId") == sessionId) {
+            "Native Olm ratchet returned a different session ID"
+        }
+        val plaintext = result.getString("plaintext")
+        require(plaintext.isNotEmpty() && plaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024) {
+            "Decrypted Olm payload has an invalid text size"
+        }
+        val incoming = E2eeIncomingMessageStore.IncomingMessage(
+            messageId = messageId,
+            chatId = chatId,
+            senderUid = senderUid,
+            senderDeviceId = senderDeviceId,
+            sessionId = sessionId,
+            ciphertextSha256 = ciphertextHash,
+            plaintext = plaintext,
+            receivedAtMillis = receivedAtMillis
+        )
+        saveSession(
+            accountScope,
+            sessionId,
+            result.getString("sessionPickle"),
+            incomingMessage = incoming
+        )
+        return plaintext
+    }
+
     private fun readAccountBundle(scope: String): JSONObject {
         val encoded = preferences.getString(storageKey(scope), null)
             ?: throw IllegalStateException("Olm account is not initialized")
@@ -337,7 +401,8 @@ class KhahishOlmAccountStore(
         encryptedPickle: String,
         peerOwnerUid: String? = null,
         peerDeviceId: String? = null,
-        pendingMessage: E2eePendingMessageStore.PendingMessage? = null
+        pendingMessage: E2eePendingMessageStore.PendingMessage? = null,
+        incomingMessage: E2eeIncomingMessageStore.IncomingMessage? = null
     ) {
         require((peerOwnerUid == null) == (peerDeviceId == null)) {
             "Peer UID and device ID must be supplied together"
@@ -371,7 +436,15 @@ class KhahishOlmAccountStore(
                 "Pending message ID already exists; refusing to replace ciphertext"
             }
         }
-        check(editor.commit()) { "Could not persist encrypted Olm session and pending message" }
+        if (incomingMessage != null) {
+            // Persist encrypted local plaintext and the advanced receive ratchet
+            // in one commit, preventing duplicate snapshot decrypts after crashes.
+            val inbox = E2eeIncomingMessageStore(appContext, preferenceFile)
+            check(inbox.stageStore(editor, scope, incomingMessage)) {
+                "Incoming message ID already exists; refusing to advance ratchet again"
+            }
+        }
+        check(editor.commit()) { "Could not persist encrypted Olm session and message state" }
     }
 
     /** Returns the durable outbound session bound to this exact peer device. */
