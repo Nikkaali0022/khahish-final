@@ -703,6 +703,7 @@ service cloud.firestore {
           // Legacy plaintext schema must never accept records marked E2EE.
           // Encrypted records are admitted only by the strict additive rule below.
           && request.resource.data.get('e2ee', false) != true
+          && get(/databases/$(database)/documents/chats/$(chatId)).data.get('e2eeEnabled', false) != true
           && request.resource.data.senderId is string
           && request.resource.data.text is string
           && request.resource.data.imageUrl is string
