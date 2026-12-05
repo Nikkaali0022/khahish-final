@@ -73,12 +73,6 @@ class E2eeDeviceDirectory(
             }
             transaction.set(document, data, SetOptions.merge())
             null
-        }.onSuccessTask {
-            // Mark the exact published batch only after the Firestore commit
-            // succeeds. If local persistence fails, retrying the same bundle
-            // is safe and this operation can complete on the next publish.
-            accountStore.markOneTimeKeysAsPublished(accountScope)
-            Tasks.forResult<Void>(null)
         }
     }
 
