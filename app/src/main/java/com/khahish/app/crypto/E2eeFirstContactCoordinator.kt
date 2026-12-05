@@ -61,4 +61,46 @@ class E2eeFirstContactCoordinator(
             ))
         }
     }
+    /**
+     * Tries OTKs from the verified signed bundle in order. A claim collision
+     * means that public key was already consumed by another initiator; only
+     * that specific failure advances to the next candidate. Network, auth,
+     * rules, or malformed-data errors fail closed rather than being swallowed.
+     */
+    fun encryptInitialMessageWithKeyFallback(
+        accountScope: String,
+        recipient: SignedOlmKeyBundle.Verified,
+        chatId: String,
+        plaintext: String
+    ): Task<KhahishOlmAccountStore.EncryptedText> {
+        val checked = SignedOlmKeyBundle.revalidateSnapshot(recipient)
+        require(checked.oneTimeKeys.isNotEmpty()) {
+            "Recipient bundle has no available OTK; refresh or replenish the directory"
+        }
+        val completion = com.google.android.gms.tasks.TaskCompletionSource<KhahishOlmAccountStore.EncryptedText>()
+
+        fun tryCandidate(index: Int) {
+            if (index >= checked.oneTimeKeys.size) {
+                completion.setException(IllegalStateException(
+                    "All published OTKs are already claimed; recipient must republish fresh keys"
+                ))
+                return
+            }
+            encryptInitialMessage(accountScope, checked, checked.oneTimeKeys[index], chatId, plaintext)
+                .addOnSuccessListener { encrypted ->
+                    completion.trySetResult(encrypted)
+                }
+                .addOnFailureListener { error ->
+                    val duplicateClaim = generateSequence(error as Throwable?) { it.cause }
+                        .mapNotNull { it.message }
+                        .any { it.contains("already been claimed", ignoreCase = true) }
+                    if (duplicateClaim) tryCandidate(index + 1)
+                    else completion.trySetException(error)
+                }
+        }
+
+        tryCandidate(0)
+        return completion.task
+    }
+
 }
