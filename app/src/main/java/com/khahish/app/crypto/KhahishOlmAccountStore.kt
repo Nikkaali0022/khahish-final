@@ -183,8 +183,22 @@ class KhahishOlmAccountStore(
 
     /** Establishes a receive session; account OTK consumption and session state are stored encrypted. */
     @Synchronized
-    fun acceptPreKeyMessage(accountScope: String, peerCurveKey: String, olmEnvelopeJson: String): Pair<String, String> {
+    fun acceptPreKeyMessage(
+        accountScope: String,
+        peerCurveKey: String,
+        olmEnvelopeJson: String,
+        peerOwnerUid: String? = null,
+        peerDeviceId: String? = null
+    ): Pair<String, String> {
         validateScope(accountScope)
+        require((peerOwnerUid == null) == (peerDeviceId == null)) {
+            "Peer UID and device ID must be supplied together"
+        }
+        if (peerOwnerUid != null) {
+            require(peerOwnerUid.isNotBlank() && peerOwnerUid.length <= 128)
+            require(peerDeviceId!!.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
+            require(peerOwnerUid != accountScope) { "Incoming Olm peer must be another account" }
+        }
         val bundle = readAccountBundle(accountScope)
         val result = JSONObject(NativeE2eeBridge.nativeAcceptPreKeyMessage(
             bundle.getString("pickle"), bundle.getString("pickleKey"), peerCurveKey, olmEnvelopeJson
@@ -192,7 +206,13 @@ class KhahishOlmAccountStore(
         bundle.put("pickle", result.getString("accountPickle"))
         persistAccountBundle(accountScope, bundle)
         val sessionId = result.getString("sessionId")
-        saveSession(accountScope, sessionId, result.getString("sessionPickle"))
+        saveSession(
+            accountScope,
+            sessionId,
+            result.getString("sessionPickle"),
+            peerOwnerUid = peerOwnerUid,
+            peerDeviceId = peerDeviceId
+        )
         return sessionId to result.getString("plaintext")
     }
 
