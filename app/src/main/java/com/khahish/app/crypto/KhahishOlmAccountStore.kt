@@ -74,7 +74,7 @@ class KhahishOlmAccountStore(
     }
 
     private fun storageKey(scope: String) = "account_" + digest(scope)
-    private fun keyAlias(scope: String) = "olm.account." + digest(scope)
+    private fun keyAlias(scope: String) = "olm." + digest(scope).take(60)
     private fun associatedData(scope: String) =
         ("khahish:olm-account:" + BUNDLE_SCHEMA + ":" + digest(scope)).toByteArray(Charsets.UTF_8)
 
