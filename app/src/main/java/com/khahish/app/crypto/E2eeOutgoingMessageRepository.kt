@@ -1,0 +1,135 @@
+package com.khahish.app.crypto
+
+import android.content.Context
+import com.google.android.gms.tasks.Task
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import java.util.UUID
+
+/**
+ * One-to-one encrypted text send boundary.
+ *
+ * It validates chat membership, publishes the sender's signed device bundle,
+ * checks recipient device discovery/trust, commits ciphertext to the durable
+ * local outbox with the ratchet update, then uploads that exact ciphertext.
+ *
+ * Until atomic multi-device ratchet staging is available, this API deliberately
+ * refuses recipients with more than one published device rather than silently
+ * delivering to only a subset of the recipient's devices.
+ */
+class E2eeOutgoingMessageRepository(
+    context: Context,
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance()
+) {
+    data class SendResult(
+        val messageId: String,
+        val sentAtMillis: Long
+    )
+
+    private val appContext = context.applicationContext
+    private val accountStore = KhahishOlmAccountStore(appContext)
+    private val directory = E2eeDeviceDirectory(auth, firestore)
+    private val coordinator = E2eeOutgoingMessageCoordinator(
+        appContext,
+        auth = auth,
+        accountStore = accountStore
+    )
+    private val uploader = E2eePendingMessageUploader(
+        accountStore.pendingMessageStore(),
+        auth = auth,
+        firestore = firestore
+    )
+
+    /**
+     * Sends one encrypted text message. The returned task succeeds only after
+     * Firestore acknowledges the ciphertext transaction. On network failure,
+     * the exact ciphertext remains queued for retry; the Olm ratchet is not run
+     * again for that message.
+     */
+    fun sendText(
+        chatId: String,
+        recipientUid: String,
+        plaintext: String
+    ): Task<SendResult> {
+        val senderUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Sign in before sending encrypted messages")
+        require(chatId.isNotBlank() && chatId.length <= 256) { "Invalid chat ID" }
+        require(recipientUid.isNotBlank() && recipientUid != senderUid) {
+            "Invalid encrypted-message recipient"
+        }
+        require(plaintext.isNotEmpty() && plaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024) {
+            "Encrypted text must contain 1..65536 UTF-8 bytes"
+        }
+
+        val chatRef = firestore.collection("chats").document(chatId)
+        return chatRef.get().continueWithTask { chatTask ->
+            val chat = chatTask.getResult(Exception::class.java)
+                ?: throw IllegalStateException("Chat lookup returned no result")
+            val members = (chat.get("members") as? List<*>)?.filterIsInstance<String>()
+                ?: throw IllegalStateException("Chat membership is missing")
+            check(members.size == 2 && senderUid in members && recipientUid in members) {
+                "Encrypted Olm text is supported only for this one-to-one chat's members"
+            }
+            check(chat.getBoolean("isGroup") != true) {
+                "Encrypted Olm text is not enabled for group chats"
+            }
+
+            val deviceId = E2eeDeviceIdStore(appContext).getOrCreate(senderUid)
+            accountStore.loadOrCreate(senderUid)
+            directory.publishOwnDevice(accountStore, senderUid, deviceId)
+                .continueWithTask { published ->
+                    published.getResult(Exception::class.java)
+                    directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
+                        val devices = devicesTask.getResult(Exception::class.java)
+                            ?: throw IllegalStateException("Recipient device lookup returned no result")
+                        check(devices.isNotEmpty()) {
+                            "Recipient has not registered an E2EE device"
+                        }
+                        check(devices.size == 1) {
+                            "Recipient has multiple E2EE devices; secure atomic multi-device delivery is not enabled yet"
+                        }
+                        val recipient = devices.single()
+                        val messageId = UUID.randomUUID().toString()
+                        val sentAt = System.currentTimeMillis()
+                        val existingSession = accountStore.findOutboundSession(
+                            senderUid, recipient.ownerUid, recipient.deviceId
+                        )
+
+                        if (existingSession != null) {
+                            coordinator.encryptEstablishedSessionAndEnqueue(
+                                accountScope = senderUid,
+                                senderDeviceId = deviceId,
+                                recipientSnapshot = recipient,
+                                messageId = messageId,
+                                chatId = chatId,
+                                createdAtMillis = sentAt,
+                                plaintext = plaintext
+                            )
+                            uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
+                                uploaded.getResult(Exception::class.java)
+                                SendResult(messageId, sentAt)
+                            }
+                        } else {
+                            coordinator.encryptFirstContactAndEnqueue(
+                                accountScope = senderUid,
+                                senderDeviceId = deviceId,
+                                recipientSnapshot = recipient,
+                                messageId = messageId,
+                                chatId = chatId,
+                                createdAtMillis = sentAt,
+                                plaintext = plaintext
+                            ).continueWithTask { encrypted ->
+                                encrypted.getResult(Exception::class.java)
+                                    ?: throw IllegalStateException("First-contact encryption returned no envelope")
+                                uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
+                                    uploaded.getResult(Exception::class.java)
+                                    SendResult(messageId, sentAt)
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+    }
+}
