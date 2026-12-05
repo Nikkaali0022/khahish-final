@@ -34,17 +34,30 @@ class E2eePendingMessageUploader(
         outbox.list(accountScope).forEach { pending ->
             chain = chain.continueWithTask { previous ->
                 val completedCount = previous.getResult(Exception::class.java) ?: 0
-                uploadOne(uid, pending).continueWith { uploaded ->
+                uploadMessage(accountScope, pending.messageId).continueWith { uploaded ->
                     uploaded.getResult(Exception::class.java)
-                    check(outbox.remove(accountScope, pending.messageId)) {
-                        "Server acknowledged the encrypted message but its local queue record could not be removed"
-                    }
                     completedCount + 1
                 }
             }
         }
         return chain.continueWith { completed ->
             UploadSummary(completed.getResult(Exception::class.java) ?: 0)
+        }
+    }
+
+    /** Uploads one exact queued record; useful for a just-composed message. */
+    fun uploadMessage(accountScope: String, messageId: String): Task<Void> {
+        val uid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Sign in before uploading encrypted messages")
+        require(accountScope == uid) { "Outbox scope does not match signed-in account" }
+        val pending = outbox.get(accountScope, messageId)
+            ?: throw IllegalArgumentException("Encrypted message is not present in the durable outbox")
+        return uploadOne(uid, pending).continueWith { uploaded ->
+            uploaded.getResult(Exception::class.java)
+            check(outbox.remove(accountScope, messageId)) {
+                "Server acknowledged the encrypted message but its local queue record could not be removed"
+            }
+            null
         }
     }
 
