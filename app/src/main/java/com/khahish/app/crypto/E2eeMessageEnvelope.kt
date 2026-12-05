@@ -159,6 +159,67 @@ class E2eeIncomingMessageProcessor(
         }
     }
 
+    /**
+     * Idempotent receive path for an already-established Olm ratchet session.
+     * It persists the updated ratchet and encrypted local plaintext together;
+     * repeated Firestore snapshots return the stored plaintext without
+     * consuming the same ciphertext twice. First-contact PreKey envelopes
+     * intentionally remain on the older path until account-pickle, session,
+     * and inbox persistence can be committed as one transaction.
+     */
+    fun decryptEstablishedAndStore(
+        authenticatedRecipientUid: String,
+        currentDeviceId: String,
+        authenticatedSenderUid: String,
+        senderBundleSnapshot: SignedOlmKeyBundle.Verified,
+        envelope: E2eeMessageEnvelope,
+        messageId: String,
+        chatId: String,
+        receivedAtMillis: Long
+    ): String {
+        require(envelope.messageKind() != PREKEY_MESSAGE) {
+            "First-contact PreKey messages require the atomic account-inbox receive path"
+        }
+        require(authenticatedRecipientUid.isNotBlank() &&
+            auth.currentUser?.uid == authenticatedRecipientUid) {
+            "Encrypted message recipient does not match the authenticated Firebase account"
+        }
+        require(authenticatedSenderUid.isNotBlank() && authenticatedSenderUid != authenticatedRecipientUid) {
+            "Invalid authenticated sender"
+        }
+        val senderBundle = SignedOlmKeyBundle.revalidateSnapshot(senderBundleSnapshot)
+        require(senderBundle.ownerUid == authenticatedSenderUid &&
+            senderBundle.deviceId == envelope.senderDeviceId) {
+            "Encrypted message sender device does not match its verified signed identity"
+        }
+        require(currentDeviceId.matches(DEVICE_ID_PATTERN) &&
+            currentDeviceId == envelope.recipientDeviceId) {
+            "Encrypted message targets another device"
+        }
+        val trust = trustStore.inspect(
+            senderBundle.ownerUid, senderBundle.deviceId, senderBundle.identityFingerprint
+        )
+        check(trust.state == E2eeIdentityTrustStore.State.TRUSTED) {
+            when (trust.state) {
+                E2eeIdentityTrustStore.State.FIRST_CONTACT ->
+                    "Sender identity must be explicitly verified and pinned before decryption"
+                E2eeIdentityTrustStore.State.KEY_CHANGED ->
+                    "Sender identity changed; incoming encrypted message is blocked"
+                E2eeIdentityTrustStore.State.TRUSTED -> "Trusted"
+            }
+        }
+        return accountStore.decryptTextAndStoreIncoming(
+            accountScope = authenticatedRecipientUid,
+            sessionId = envelope.sessionId,
+            olmEnvelopeJson = envelope.olmMessageJson,
+            messageId = messageId,
+            chatId = chatId,
+            senderUid = senderBundle.ownerUid,
+            senderDeviceId = senderBundle.deviceId,
+            receivedAtMillis = receivedAtMillis
+        )
+    }
+
     private companion object {
         const val PREKEY_MESSAGE = 0
         private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,80}$")
