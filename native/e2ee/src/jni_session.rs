@@ -90,6 +90,33 @@ pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeAccept
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeEncryptOlmMessage<'caller>(
+    mut unowned_env: EnvUnowned<'caller>, _class: JClass<'caller>,
+    session_pickle: JString<'caller>, pickle_key_hex: JString<'caller>,
+    plaintext: JString<'caller>,
+) -> jstring {
+    unowned_env.with_env(|env| -> jni::errors::Result<jstring> {
+        let pickle_text = session_pickle.try_to_string(env)?;
+        let key_text = pickle_key_hex.try_to_string(env)?;
+        let clear = plaintext.try_to_string(env)?;
+        let key = key_from_hex(&key_text).map_err(|_| jni::errors::Error::JavaException)?;
+        let pickle = SessionPickle::from_encrypted(&pickle_text, &key)
+            .map_err(|_| jni::errors::Error::JavaException)?;
+        let mut session: Session = pickle.into();
+        let message = session.encrypt(clear.as_bytes())
+            .map_err(|_| jni::errors::Error::JavaException)?;
+        let envelope = serde_json::to_string(&message)
+            .map_err(|_| jni::errors::Error::JavaException)?;
+        let response = serde_json::json!({
+            "sessionId": session.session_id(),
+            "message": envelope,
+            "sessionPickle": session.pickle().encrypt(&key)
+        }).to_string();
+        jstr(env, response)
+    }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_khahish_app_crypto_NativeE2eeBridge_nativeDecryptOlmMessage<'caller>(
     mut unowned_env: EnvUnowned<'caller>, _class: JClass<'caller>,
     session_pickle: JString<'caller>, pickle_key_hex: JString<'caller>,
