@@ -277,6 +277,72 @@ class KhahishOlmAccountStore(
         return sessionId to result.getString("plaintext")
     }
 
+    /**
+     * Accepts a first-contact PreKey envelope and atomically commits the
+     * consumed account OTK, receive-session pickle, peer route and encrypted
+     * local plaintext. Duplicate snapshots return the stored plaintext.
+     */
+    @Synchronized
+    fun acceptPreKeyMessageAndStoreIncoming(
+        accountScope: String,
+        peerCurveKey: String,
+        olmEnvelopeJson: String,
+        peerOwnerUid: String,
+        peerDeviceId: String,
+        messageId: String,
+        chatId: String,
+        receivedAtMillis: Long
+    ): Pair<String, String> {
+        validateScope(accountScope)
+        require(peerOwnerUid.isNotBlank() && peerOwnerUid.length <= 128)
+        require(peerOwnerUid != accountScope) { "Incoming Olm peer must be another account" }
+        require(peerDeviceId.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
+        val ciphertextHash = MessageDigest.getInstance("SHA-256")
+            .digest(olmEnvelopeJson.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val inbox = E2eeIncomingMessageStore(appContext, preferenceFile)
+        val previous = inbox.get(accountScope, messageId)
+        if (previous != null) {
+            check(previous.chatId == chatId && previous.senderUid == peerOwnerUid &&
+                previous.senderDeviceId == peerDeviceId &&
+                previous.ciphertextSha256 == ciphertextHash) {
+                "Incoming message ID was reused with different authenticated ciphertext"
+            }
+            return previous.sessionId to previous.plaintext
+        }
+
+        val bundle = readAccountBundle(accountScope)
+        val result = JSONObject(NativeE2eeBridge.nativeAcceptPreKeyMessage(
+            bundle.getString("pickle"), bundle.getString("pickleKey"), peerCurveKey, olmEnvelopeJson
+        ))
+        val sessionId = result.getString("sessionId")
+        val plaintext = result.getString("plaintext")
+        require(plaintext.isNotEmpty() && plaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024) {
+            "Decrypted Olm payload has an invalid text size"
+        }
+        bundle.put("pickle", result.getString("accountPickle"))
+        val incoming = E2eeIncomingMessageStore.IncomingMessage(
+            messageId = messageId,
+            chatId = chatId,
+            senderUid = peerOwnerUid,
+            senderDeviceId = peerDeviceId,
+            sessionId = sessionId,
+            ciphertextSha256 = ciphertextHash,
+            plaintext = plaintext,
+            receivedAtMillis = receivedAtMillis
+        )
+        saveSession(
+            scope = accountScope,
+            sessionId = sessionId,
+            encryptedPickle = result.getString("sessionPickle"),
+            peerOwnerUid = peerOwnerUid,
+            peerDeviceId = peerDeviceId,
+            incomingMessage = incoming,
+            updatedAccountBundle = bundle
+        )
+        return sessionId to plaintext
+    }
+
     /** Advances and durably saves the ratchet before the caller commits delivery/read state. */
     @Synchronized
     fun decryptText(accountScope: String, sessionId: String, olmEnvelopeJson: String): String {
@@ -403,7 +469,8 @@ class KhahishOlmAccountStore(
         peerOwnerUid: String? = null,
         peerDeviceId: String? = null,
         pendingMessage: E2eePendingMessageStore.PendingMessage? = null,
-        incomingMessage: E2eeIncomingMessageStore.IncomingMessage? = null
+        incomingMessage: E2eeIncomingMessageStore.IncomingMessage? = null,
+        updatedAccountBundle: JSONObject? = null
     ) {
         require((peerOwnerUid == null) == (peerDeviceId == null)) {
             "Peer UID and device ID must be supplied together"
@@ -425,6 +492,9 @@ class KhahishOlmAccountStore(
         val editor = preferences.edit()
             .putString(sessionStorageKey(scope, sessionId), value)
             .putString(sessionIndexKey(scope), index.toString())
+        if (updatedAccountBundle != null) {
+            stageAccountBundle(editor, scope, updatedAccountBundle)
+        }
         if (peerOwnerUid != null && peerDeviceId != null) {
             // Session pickle and its peer routing index commit together.
             editor.putString(peerSessionKey(scope, peerOwnerUid, peerDeviceId), sessionId)
