@@ -189,7 +189,7 @@ jobs:
       - name: Build Khahish APK
         run: |
           cd "$PROJECT_DIR"
-          gradle assembleDebug
+          gradle assembleDebug --stacktrace --info
 
       # Upload the installable APK immediately after a successful build.
       # Emulator instrumentation is reported separately because large APK installs
