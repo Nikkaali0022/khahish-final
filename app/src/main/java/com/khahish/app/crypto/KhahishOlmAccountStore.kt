@@ -289,11 +289,13 @@ class KhahishOlmAccountStore(
         olmEnvelopeJson: String,
         peerOwnerUid: String,
         peerDeviceId: String,
+        expectedSessionId: String,
         messageId: String,
         chatId: String,
         receivedAtMillis: Long
     ): Pair<String, String> {
         validateScope(accountScope)
+        require(expectedSessionId.isNotBlank() && expectedSessionId.length <= 256)
         require(peerOwnerUid.isNotBlank() && peerOwnerUid.length <= 128)
         require(peerOwnerUid != accountScope) { "Incoming Olm peer must be another account" }
         require(peerDeviceId.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
@@ -316,6 +318,9 @@ class KhahishOlmAccountStore(
             bundle.getString("pickle"), bundle.getString("pickleKey"), peerCurveKey, olmEnvelopeJson
         ))
         val sessionId = result.getString("sessionId")
+        check(sessionId == expectedSessionId) {
+            "Olm pre-key message session does not match its authenticated envelope"
+        }
         val plaintext = result.getString("plaintext")
         require(plaintext.isNotEmpty() && plaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024) {
             "Decrypted Olm payload has an invalid text size"
