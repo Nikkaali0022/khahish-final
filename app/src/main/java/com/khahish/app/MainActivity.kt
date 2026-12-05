@@ -3084,6 +3084,8 @@ fun ConversationScreen(
     var peerBio by remember { mutableStateOf("") }
     var showMediaPreviews by remember(chat.id) { mutableStateOf(true) }
     var notificationsMuted by remember(chat.id) { mutableStateOf(false) }
+    var e2eeEnabled by remember(chat.id) { mutableStateOf(false) }
+    var e2eeEnabledBy by remember(chat.id) { mutableStateOf(emptyList<String>()) }
     var chatBubbleColorHex by remember(chat.id) { mutableStateOf("#18A889") }
     var chatWallpaperColorHex by remember(chat.id) { mutableStateOf("#F4F8F7") }
     var chatWallpaperImageUrl by remember(chat.id) { mutableStateOf("") }
@@ -3098,6 +3100,14 @@ fun ConversationScreen(
             mapOf(key to value, "updatedAt" to System.currentTimeMillis()),
             SetOptions.merge()
         ).addOnFailureListener { showToast(context, "Could not save chat setting: ${it.message}") }
+    }
+
+    DisposableEffect(currentUserId, chat.id) {
+        val encryptionRegistration = chatRef.addSnapshotListener { snapshot, _ ->
+            e2eeEnabled = snapshot?.getBoolean("e2eeEnabled") == true
+            e2eeEnabledBy = snapshot?.get("e2eeEnabledBy") as? List<String> ?: emptyList()
+        }
+        onDispose { encryptionRegistration.remove() }
     }
 
     DisposableEffect(currentUserId, chat.id) {
@@ -3948,6 +3958,54 @@ fun ConversationScreen(
                     }
                     DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
                         if (!chat.isGroup) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            e2eeEnabled -> "End-to-end encryption enabled"
+                                            currentUserId in e2eeEnabledBy -> "Waiting for contact to enable encryption"
+                                            else -> "Enable end-to-end encryption"
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Lock, null) },
+                                enabled = !e2eeEnabled && currentUserId !in e2eeEnabledBy,
+                                onClick = {
+                                    chatMenuExpanded = false
+                                    db.runTransaction { transaction ->
+                                        val latest = transaction.get(chatRef)
+                                        val members = (latest.get("members") as? List<*>)
+                                            ?.filterIsInstance<String>() ?: emptyList()
+                                        check(members.size == 2 && currentUserId in members) {
+                                            "End-to-end encryption is available only in private chats"
+                                        }
+                                        check(latest.getBoolean("e2eeEnabled") != true) {
+                                            "End-to-end encryption is already enabled"
+                                        }
+                                        val accepted = (latest.get("e2eeEnabledBy") as? List<*>)
+                                            ?.filterIsInstance<String>() ?: emptyList()
+                                        check(currentUserId !in accepted) {
+                                            "You have already opted in to end-to-end encryption"
+                                        }
+                                        val updated = (accepted + currentUserId).distinct()
+                                        val enabled = updated.containsAll(members)
+                                        transaction.update(chatRef, mapOf(
+                                            "e2eeEnabledBy" to updated,
+                                            "e2eeEnabled" to enabled,
+                                            "updatedAt" to System.currentTimeMillis()
+                                        ))
+                                        enabled
+                                    }.addOnSuccessListener { enabled ->
+                                        showToast(
+                                            context,
+                                            if (enabled) "End-to-end encryption is now enabled for both members."
+                                            else "Your consent is saved. Waiting for the other member."
+                                        )
+                                    }.addOnFailureListener { error ->
+                                        showToast(context, "Could not update encryption consent: ${error.message}")
+                                    }
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("View contact") },
                                 leadingIcon = { Icon(Icons.Default.Person, null) },

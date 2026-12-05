@@ -340,11 +340,51 @@ test("signed-in users may check an absent deterministic chat ID but cannot read 
   await assertFails(getDoc(doc(db("bob"), "chats/alice_carol")));
 });
 
+test("private-chat E2EE requires independent consent from both members", async () => {
+  await seed("chats/alice_bob", {
+    members: ["alice", "bob"],
+    isGroup: false,
+    e2eeEnabled: false,
+    e2eeEnabledBy: [],
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+
+  await assertSucceeds(updateDoc(doc(db("alice"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice"],
+    e2eeEnabled: false,
+    updatedAt: Date.now()
+  }));
+
+  // One member cannot consent on behalf of the other.
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice", "bob"],
+    e2eeEnabled: true,
+    updatedAt: Date.now()
+  }));
+
+  await assertSucceeds(updateDoc(doc(db("bob"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice", "bob"],
+    e2eeEnabled: true,
+    updatedAt: Date.now()
+  }));
+
+  // Consent is one-way for this phase; it cannot be forged, silently removed,
+  // or changed after encryption has been activated.
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice"],
+    e2eeEnabled: false,
+    updatedAt: Date.now()
+  }));
+});
+
 test("ciphertext-only Olm messages are allowed while plaintext fields are rejected", async () => {
   await seed("chats/alice_bob", {
     members: ["alice", "bob"],
     isGroup: false,
     e2eeEnabled: true,
+    e2eeEnabledBy: ["alice", "bob"],
     lastMessage: "",
     lastMessageAt: 0,
     updatedAt: Date.now()

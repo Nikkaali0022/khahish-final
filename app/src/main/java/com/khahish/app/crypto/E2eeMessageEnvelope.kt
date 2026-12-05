@@ -9,8 +9,8 @@ import org.json.JSONObject
  * or a fallback text field. The caller must persist the exact serialized Olm
  * message returned by the ratchet operation and retry that same envelope.
  *
- * Not yet connected to MainActivity's legacy send/listener; E2EE activation
- * remains blocked until the full live pipeline and Firestore rules are wired.
+ * Used by the ciphertext-only composer/listener path after both chat members
+ * have opted in. Legacy chats continue using their existing plaintext schema.
  */
 data class E2eeMessageEnvelope(
     val senderDeviceId: String,

@@ -101,6 +101,8 @@ service cloud.firestore {
       let peerUid = members[0] == request.auth.uid ? members[1] : members[0];
       return chat.get('isGroup', false) != true
         && members.size() == 2
+        && chat.get('e2eeEnabled', false) == true
+        && chat.get('e2eeEnabledBy', []).hasAll(members)
         // Bind both envelope device IDs to signed-in chat participants' published
         // device records. A client cannot forge an arbitrary sender or target device.
         && exists(/databases/$(database)/documents/users/$(request.auth.uid)/e2eeDevices/$(data.senderDeviceId))
@@ -642,6 +644,28 @@ service cloud.firestore {
               || !('pinnedBy' in request.resource.data)
               || request.resource.data.pinnedBy == request.auth.uid
             )
+          )
+          ||
+          // Private-chat E2EE is activated only after both members independently opt in.
+          (
+            resource.data.get('isGroup', false) != true
+            && resource.data.members is list
+            && resource.data.members.size() == 2
+            && request.resource.data.members == resource.data.members
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'e2eeEnabledBy', 'e2eeEnabled', 'updatedAt'
+            ])
+            && resource.data.get('e2eeEnabled', false) != true
+            && !(request.auth.uid in resource.data.get('e2eeEnabledBy', []))
+            && request.resource.data.e2eeEnabledBy is list
+            && request.resource.data.e2eeEnabledBy.size()
+              == resource.data.get('e2eeEnabledBy', []).size() + 1
+            && request.resource.data.e2eeEnabledBy.hasAll(resource.data.get('e2eeEnabledBy', []))
+            && request.resource.data.e2eeEnabledBy.hasAll([request.auth.uid])
+            && resource.data.members.hasAll(request.resource.data.e2eeEnabledBy)
+            && request.resource.data.e2eeEnabled
+              == request.resource.data.e2eeEnabledBy.hasAll(resource.data.members)
+            && request.resource.data.updatedAt is int
           )
           ||
           // Group administrators may change group membership and metadata.
