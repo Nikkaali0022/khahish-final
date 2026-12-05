@@ -4743,11 +4743,20 @@ fun ConversationScreen(
                                 isUploading || isSending -> Unit
                                 isRecordingVoice -> { if (voiceHapticsEnabled) voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress); finishVoiceRecording(true) }
                                 message.isNotBlank() -> {
-                                    text = ""; updateTyping(false); isSending = true
+                                    val encryptedChatSend = e2eeEnabled
+                                    if (!encryptedChatSend) text = ""
+                                    updateTyping(false); isSending = true
                                     sendChatMessage(chatRef, currentUserId, message, "", "text", context,
                                         replyToMessageId = replyTarget?.id.orEmpty(),
-                                        replyToText = if (replyTarget?.isEncrypted == true) "" else replyTarget?.text?.ifBlank { replyTarget?.mediaType ?: "Media" }.orEmpty()
-                                    ) { isSending = false; replyTarget = null }
+                                        replyToText = if (replyTarget?.isEncrypted == true) "" else replyTarget?.text?.ifBlank { replyTarget?.mediaType ?: "Media" }.orEmpty(),
+                                        onEncryptedSuccess = {
+                                            if (encryptedChatSend) text = ""
+                                            replyTarget = null
+                                        }
+                                    ) {
+                                        isSending = false
+                                        if (!encryptedChatSend) replyTarget = null
+                                    }
                                 }
                                 ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                                     voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -5913,6 +5922,7 @@ private fun sendChatMessage(
     context: Context,
     replyToMessageId: String = "",
     replyToText: String = "",
+    onEncryptedSuccess: () -> Unit = {},
     onComplete: () -> Unit
 ) {
     val now = System.currentTimeMillis()
@@ -5936,12 +5946,28 @@ private fun sendChatMessage(
                 fun sendAfterTrustConfirmation() {
                     e2eeRepository.sendText(chatRef.id, recipientUid, messageText)
                         .addOnSuccessListener {
+                            onEncryptedSuccess()
                             completeOnce()
                             showToast(context, "Encrypted message sent securely")
                         }
                         .addOnFailureListener { error ->
                             completeOnce()
-                            showToast(context, "Encrypted message remains queued for retry: ${error.message}")
+                            showToast(context, "Encrypted send was not confirmed. Your draft is kept; a saved secure copy will retry if it reached the outbox. ${error.message}")
+                            fun retryQueuedOutbox(attempt: Int) {
+                                if (attempt > 5) return
+                                val delayMs = 10_000L * (1L shl (attempt - 1))
+                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                    try {
+                                        E2eePendingMessageUploader(
+                                            KhahishOlmAccountStore(context).pendingMessageStore()
+                                        ).uploadPending(senderId)
+                                            .addOnFailureListener { retryQueuedOutbox(attempt + 1) }
+                                    } catch (_: Exception) {
+                                        retryQueuedOutbox(attempt + 1)
+                                    }
+                                }, delayMs)
+                            }
+                            retryQueuedOutbox(1)
                         }
                 }
                 e2eeRepository.inspectRecipientDevices(recipientUid)
