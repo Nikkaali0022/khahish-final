@@ -97,4 +97,43 @@ class NativeE2eeBridgeInstrumentedTest {
         }
     }
 
+    @Test
+    fun signedBundleRejectsWrongDeviceAndAlteredPayload() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = "bundle-integrity-" + UUID.randomUUID().toString()
+        val device = "device-" + UUID.randomUUID().toString().take(12)
+        val store = com.khahish.app.crypto.KhahishOlmAccountStore(
+            context, "e2ee_integrity_test_" + UUID.randomUUID().toString().replace("-", "")
+        )
+        try {
+            store.loadOrCreate(scope)
+            val signed = org.json.JSONObject(store.exportSignedPublicKeyBundle(scope, device))
+            val payload = signed.getString("signedPayload")
+            val signature = signed.getString("signature")
+            try {
+                com.khahish.app.crypto.SignedOlmKeyBundle.verify(
+                    signed.toString(), expectedOwnerUid = scope, expectedDeviceId = device + "_wrong"
+                )
+                throw AssertionError("Device path mismatch must reject")
+            } catch (_: IllegalArgumentException) {
+                // Expected fail-closed binding check.
+            }
+
+            val alteredPayload = payload.replace("\"algorithm\":\"m.olm.v1\"", "\"algorithm\":\"m.olm.v2\"")
+            val altered = org.json.JSONObject()
+                .put("signedPayload", alteredPayload)
+                .put("signature", signature)
+            try {
+                com.khahish.app.crypto.SignedOlmKeyBundle.verify(
+                    altered.toString(), expectedOwnerUid = scope, expectedDeviceId = device
+                )
+                throw AssertionError("Changing signed bytes must invalidate signature")
+            } catch (_: IllegalStateException) {
+                // Expected signature or protocol validation failure.
+            }
+        } finally {
+            store.deleteAccount(scope)
+        }
+    }
+
 }
