@@ -30,6 +30,7 @@ class E2eeOutgoingMessageRepository(
     private val appContext = context.applicationContext
     private val accountStore = KhahishOlmAccountStore(appContext)
     private val directory = E2eeDeviceDirectory(auth, firestore)
+    private val trustStore = E2eeIdentityTrustStore(appContext, auth)
     private val coordinator = E2eeOutgoingMessageCoordinator(
         appContext,
         auth = auth,
@@ -40,6 +41,58 @@ class E2eeOutgoingMessageRepository(
         auth = auth,
         firestore = firestore
     )
+
+    data class DeviceTrustPrompt(
+        val deviceId: String,
+        val fingerprint: String,
+        val state: E2eeIdentityTrustStore.State
+    )
+
+    /**
+     * Returns authenticated device fingerprints and local trust state.
+     * A valid signature alone never auto-trusts a recipient identity.
+     */
+    fun inspectRecipientDevices(recipientUid: String): Task<List<DeviceTrustPrompt>> {
+        val senderUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Sign in before inspecting E2EE identities")
+        require(recipientUid.isNotBlank() && recipientUid != senderUid)
+        return directory.fetchDeviceBundles(recipientUid).continueWith { completed ->
+            val devices = completed.getResult(Exception::class.java)
+                ?: throw IllegalStateException("Recipient device lookup returned no result")
+            devices.map { device ->
+                val status = trustStore.inspect(
+                    device.ownerUid,
+                    device.deviceId,
+                    device.identityFingerprint
+                )
+                DeviceTrustPrompt(device.deviceId, status.presentedFingerprint, status.state)
+            }
+        }
+    }
+
+    /** Pins only the exact, still-current first-contact fingerprint explicitly confirmed by UI. */
+    fun confirmFirstContact(
+        recipientUid: String,
+        deviceId: String,
+        displayedFingerprint: String
+    ): Task<Void> {
+        val senderUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Sign in before confirming an E2EE identity")
+        require(recipientUid.isNotBlank() && recipientUid != senderUid)
+        return directory.fetchDeviceBundle(recipientUid, deviceId).continueWith { completed ->
+            val current = completed.getResult(Exception::class.java)
+                ?: throw IllegalStateException("Recipient device lookup returned no result")
+            check(current.identityFingerprint == displayedFingerprint) {
+                "Recipient identity changed while verification was in progress"
+            }
+            val status = trustStore.inspect(recipientUid, deviceId, current.identityFingerprint)
+            check(status.state == E2eeIdentityTrustStore.State.FIRST_CONTACT) {
+                "This identity is no longer awaiting first-contact verification"
+            }
+            trustStore.pinFirstContact(recipientUid, deviceId, displayedFingerprint)
+            null
+        }
+    }
 
     /**
      * Sends one encrypted text message. The returned task succeeds only after
