@@ -1,3 +1,15 @@
+## Current implementation status (2026-12-06)
+
+The following gated Phase 1 text path has now been connected behind the chat document's explicit `e2eeEnabled` flag:
+
+- Composer routes eligible one-to-one text through the Olm repository; it refuses plaintext fallback when the flag is set.
+- Incoming ciphertext is authenticated/decrypted through the E2EE listener path; local message copies are encrypted at rest.
+- The sender's encrypted outbox stores the exact envelope and retry re-uploads that same ciphertext; sender-local history is reconstructed from its protected local cache.
+- Generic chat preview and push routing avoid message-body text. Disappearing-message expiry is carried into the ciphertext document and expired local copies are removed.
+- Plaintext reply excerpts, forwarding/editing of encrypted messages, and media attachments are intentionally blocked for encrypted chats until their secure implementations are complete. The media picker/send path and durable media worker both refuse upload for an E2EE-enabled chat; this prevents accidental plaintext attachment delivery.
+- Current CI is green for Android APK compilation, Firestore rules tests, native Olm host lifecycle tests, and the configured Android JNI ABIs.
+
+**Still blocking merge/activation:** multi-device recipient fan-out and secure retry reconciliation need further validation; full search/privacy audit, identity/key-loss recovery, receipt lifecycle, backup/export handling, push-worker verification, adversarial protocol tests and real-device two-account/offline testing remain. Keep the feature disabled for normal chats and do not treat green CI alone as production-ready E2EE.
 # E2EE Phase 1 — One-to-One Text Messaging
 
 Status: protocol foundation in progress. **End-to-end encryption is not active in Khahish yet.** This document is not a claim that messages are encrypted.
