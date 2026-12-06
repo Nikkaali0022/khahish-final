@@ -25,7 +25,9 @@ class E2eePendingMessageStore(
         val createdAtMillis: Long,
         val envelopes: List<E2eeMessageEnvelope>,
         val localPlaintext: String? = null,
-        val expiresAtMillis: Long? = null
+        val expiresAtMillis: Long? = null,
+        /** Monotonic durable order assigned when the ratchet/outbox transaction is staged. */
+        val queueSequence: Long = 0L
     )
 
     private val appContext = context.applicationContext
@@ -61,6 +63,12 @@ class E2eePendingMessageStore(
         validateMessage(message)
         val ids = readIds(accountScope)
         if (message.messageId in ids) return false
+        val sequenceKey = sequenceKey(accountScope)
+        val storedSequence = preferences.getLong(sequenceKey, -1L)
+        val nextSequence = if (storedSequence >= 0L) storedSequence else {
+            ids.mapNotNull { get(accountScope, it)?.queueSequence }.maxOrNull()?.let { it + 1L } ?: 0L
+        }
+        check(nextSequence < Long.MAX_VALUE) { "Encrypted outbox sequence exhausted" }
 
         val payload = JSONObject()
             .put("schema", SCHEMA)
@@ -69,6 +77,7 @@ class E2eePendingMessageStore(
             .put("createdAtMillis", message.createdAtMillis)
             .put("localPlaintext", message.localPlaintext ?: JSONObject.NULL)
             .put("expiresAtMillis", message.expiresAtMillis ?: JSONObject.NULL)
+            .put("queueSequence", nextSequence)
             .put("envelopes", JSONArray().apply {
                 message.envelopes.forEach { envelope ->
                     put(JSONObject()
@@ -92,6 +101,7 @@ class E2eePendingMessageStore(
         val updatedIds = (ids + message.messageId).sorted()
         editor.putString(recordKey(accountScope, message.messageId), encoded)
             .putString(indexKey(accountScope), JSONArray(updatedIds).toString())
+            .putLong(sequenceKey, nextSequence + 1L)
         return true
     }
 
@@ -130,7 +140,9 @@ class E2eePendingMessageStore(
             createdAtMillis = payload.getLong("createdAtMillis"),
             envelopes = envelopes,
             localPlaintext = if (payload.isNull("localPlaintext")) null else payload.getString("localPlaintext"),
-            expiresAtMillis = if (payload.isNull("expiresAtMillis")) null else payload.getLong("expiresAtMillis")
+            expiresAtMillis = if (payload.isNull("expiresAtMillis")) null else payload.getLong("expiresAtMillis"),
+            // Old records predate explicit ordering; preserve their timestamp as a stable migration key.
+            queueSequence = payload.optLong("queueSequence", payload.getLong("createdAtMillis"))
         )
         check(result.messageId == messageId) { "Pending-message identity mismatch" }
         validateMessage(result)
@@ -141,7 +153,9 @@ class E2eePendingMessageStore(
     fun list(accountScope: String): List<PendingMessage> {
         validateScope(accountScope)
         return readIds(accountScope).mapNotNull { get(accountScope, it) }
-            .sortedBy { it.createdAtMillis }
+            .sortedWith(compareBy<PendingMessage> { it.queueSequence }
+                .thenBy { it.createdAtMillis }
+                .thenBy { it.messageId })
     }
 
     /** Remove only after the server has acknowledged the exact queued message. */
@@ -161,7 +175,7 @@ class E2eePendingMessageStore(
     @Synchronized
     fun deleteAccountQueue(accountScope: String) {
         validateScope(accountScope)
-        val editor = preferences.edit().remove(indexKey(accountScope))
+        val editor = preferences.edit().remove(indexKey(accountScope)).remove(sequenceKey(accountScope))
         readIds(accountScope).forEach { editor.remove(recordKey(accountScope, it)) }
         check(editor.commit()) { "Could not clear encrypted pending-message queue" }
         vault.deleteKey(keyAlias(accountScope))
@@ -209,6 +223,7 @@ class E2eePendingMessageStore(
         .joinToString("") { "%02x".format(it) }
 
     private fun indexKey(scope: String) = "outbox_index_" + digest(scope)
+    private fun sequenceKey(scope: String) = "outbox_next_sequence_" + digest(scope)
     private fun recordKey(scope: String, id: String) = "outbox_record_" + digest("$scope:$id")
     private fun keyAlias(scope: String) = "e2ee.outbox." + digest(scope).take(40)
     private fun associatedData(scope: String, id: String) =

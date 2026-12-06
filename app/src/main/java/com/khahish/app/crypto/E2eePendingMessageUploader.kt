@@ -55,6 +55,10 @@ class E2eePendingMessageUploader(
         require(accountScope == uid) { "Outbox scope does not match signed-in account" }
         val pending = outbox.get(accountScope, messageId)
             ?: throw IllegalArgumentException("Encrypted message is not present in the durable outbox")
+        val oldestPending = outbox.list(accountScope).firstOrNull()
+        check(oldestPending?.messageId == messageId) {
+            "Encrypted outbox uploads must follow the durable ratchet sequence; drain earlier messages first"
+        }
         persistLocalSentCopies(accountScope, pending)
         return uploadOne(uid, pending).continueWith { uploaded ->
             uploaded.getResult(Exception::class.java)
@@ -62,7 +66,8 @@ class E2eePendingMessageUploader(
             // plaintext from this ciphertext-only message document.
             val notificationDocumentId = "${messageId}_${pending.envelopes.first().recipientDeviceId}"
             KhahishPushClient.notifyMessage(pending.chatId, notificationDocumentId)
-            check(outbox.remove(accountScope, messageId)) {
+            val removed = outbox.remove(accountScope, messageId)
+            check(removed || outbox.get(accountScope, messageId) == null) {
                 "Server acknowledged the encrypted message but its local queue record could not be removed"
             }
             null
