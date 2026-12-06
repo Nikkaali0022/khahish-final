@@ -200,14 +200,17 @@ class E2eePendingMessageUploader(
                 }
             }
 
+            // Uploads are serialized by the durable outbox sequence. Always set
+            // the preview to this later queue item; device clock rollback must
+            // not cause an older preview to remain visible. Keep the timestamp
+            // monotonic for existing chat-list sorting.
             val currentLastMessageAt = chat.getLong("lastMessageAt") ?: 0L
-            if (currentLastMessageAt <= pending.createdAtMillis) {
-                transaction.update(chatRef, mapOf(
-                    "lastMessage" to "Encrypted message",
-                    "lastMessageAt" to pending.createdAtMillis,
-                    "updatedAt" to pending.createdAtMillis
-                ))
-            }
+            val monotonicTimestamp = maxOf(currentLastMessageAt, pending.createdAtMillis)
+            transaction.update(chatRef, mapOf(
+                "lastMessage" to "Encrypted message",
+                "lastMessageAt" to monotonicTimestamp,
+                "updatedAt" to monotonicTimestamp
+            ))
             null
         }
     }

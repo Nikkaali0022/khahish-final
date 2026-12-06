@@ -64,6 +64,36 @@ class E2eePendingMessageStoreInstrumentedTest {
     }
 
     @Test
+    fun durableQueueSequencePreservesEnqueueOrderEvenWhenTimestampsMatchOrGoBackwards() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefsName = "e2ee_outbox_order_" + UUID.randomUUID().toString().replace("-", "")
+        val account = "outbox-order-" + UUID.randomUUID()
+        val store = E2eePendingMessageStore(context, prefsName)
+        val envelope = E2eeMessageEnvelope(
+            "sender_device_01", "recipient_device_01", "olm-session-order",
+            """{"type":1,"body":"ordered-ciphertext"}"""
+        )
+        fun pending(id: String, timestamp: Long) =
+            E2eePendingMessageStore.PendingMessage(id, "chat-order", timestamp, listOf(envelope))
+        val firstId = "message_" + UUID.randomUUID().toString().replace("-", "")
+        val secondId = "message_" + UUID.randomUUID().toString().replace("-", "")
+        val thirdId = "message_" + UUID.randomUUID().toString().replace("-", "")
+        try {
+            assertTrue(store.enqueue(account, pending(firstId, 900L)))
+            assertTrue(store.enqueue(account, pending(secondId, 900L)))
+            assertTrue(store.enqueue(account, pending(thirdId, 700L)))
+            val ordered = store.list(account)
+            assertEquals(listOf(firstId, secondId, thirdId), ordered.map { it.messageId })
+            assertEquals(listOf(0L, 1L, 2L), ordered.map { it.queueSequence })
+            val reopened = E2eePendingMessageStore(context, prefsName)
+            assertEquals(listOf(firstId, secondId, thirdId), reopened.list(account).map { it.messageId })
+        } finally {
+            store.deleteAccountQueue(account)
+            context.getSharedPreferences(prefsName, 0).edit().clear().commit()
+        }
+    }
+
+    @Test
     fun pendingMessageRejectsDuplicateRecipientDeviceEnvelopes() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefsName = "e2ee_outbox_invalid_" + UUID.randomUUID().toString().replace("-", "")
