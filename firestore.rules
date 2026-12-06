@@ -93,6 +93,59 @@ service cloud.firestore {
       return isChatMember(chatId);
     }
 
+    // Ciphertext-only one-to-one Olm messages. This schema is enabled for
+    // protocol groundwork; app composer/receiver activation remains gated.
+    function validEncryptedOlmMessage(data, chatId) {
+      let chat = get(/databases/$(database)/documents/chats/$(chatId)).data;
+      let members = chat.members;
+      let peerUid = members[0] == request.auth.uid ? members[1] : members[0];
+      return chat.get('isGroup', false) != true
+        && members.size() == 2
+        && chat.get('e2eeEnabled', false) == true
+        && chat.get('e2eeEnabledBy', []).hasAll(members)
+        // Bind both envelope device IDs to signed-in chat participants' published
+        // device records. A client cannot forge an arbitrary sender or target device.
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/e2eeDevices/$(data.senderDeviceId))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)/e2eeDevices/$(data.senderDeviceId)).data.deviceId == data.senderDeviceId
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)/e2eeDevices/$(data.senderDeviceId)).data.protocol == 'm.olm.v1'
+        && exists(/databases/$(database)/documents/users/$(peerUid)/e2eeDevices/$(data.recipientDeviceId))
+        && get(/databases/$(database)/documents/users/$(peerUid)/e2eeDevices/$(data.recipientDeviceId)).data.deviceId == data.recipientDeviceId
+        && get(/databases/$(database)/documents/users/$(peerUid)/e2eeDevices/$(data.recipientDeviceId)).data.protocol == 'm.olm.v1'
+        && data.keys().hasOnly([
+          'senderId', 'imageUrl', 'mediaType', 'timestamp', 'deliveredTo', 'readBy',
+          'e2ee', 'e2eeVersion', 'e2eeProtocol', 'senderDeviceId', 'recipientDeviceId',
+          'olmSessionId', 'olmCiphertext', 'expiresAt', 'replyToMessageId'
+        ])
+        && data.keys().hasAll([
+          'senderId', 'imageUrl', 'mediaType', 'timestamp', 'deliveredTo', 'readBy',
+          'e2ee', 'e2eeVersion', 'e2eeProtocol', 'senderDeviceId', 'recipientDeviceId',
+          'olmSessionId', 'olmCiphertext'
+        ])
+        && data.senderId == request.auth.uid
+        && data.imageUrl == ''
+        && data.mediaType == 'text'
+        && data.timestamp is int
+        && data.timestamp <= request.time.toMillis() + 300000
+        && data.deliveredTo == []
+        && data.readBy == [request.auth.uid]
+        && data.e2ee == true
+        && data.e2eeVersion == 1
+        && data.e2eeProtocol == 'm.olm.v1'
+        && data.senderDeviceId is string
+        && data.senderDeviceId.matches('^[A-Za-z0-9_-]{8,80}$')
+        && data.recipientDeviceId is string
+        && data.recipientDeviceId.matches('^[A-Za-z0-9_-]{8,80}$')
+        && data.senderDeviceId != data.recipientDeviceId
+        && data.olmSessionId is string
+        && data.olmSessionId.size() > 0
+        && data.olmSessionId.size() <= 256
+        && data.olmCiphertext is string
+        && data.olmCiphertext.size() > 0
+        && data.olmCiphertext.size() <= 48000
+        && (!('expiresAt' in data) || data.expiresAt is int)
+        && (!('replyToMessageId' in data) || data.replyToMessageId is string);
+    }
+
     function isGroupAdmin(chatId) {
       return isChatMember(chatId)
         && get(/databases/$(database)/documents/chats/$(chatId)).data.get('isGroup', false) == true
@@ -213,9 +266,82 @@ service cloud.firestore {
         allow read, create, update, delete: if isOwner(uid);
       }
 
+      // Login history is private to its account and append-only from clients.
       match /loginHistory/{entryId} {
-        allow get, list, create: if isOwner(uid);
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['time', 'deviceName', 'platform'])
+          && request.resource.data.keys().hasAll(['time', 'deviceName', 'platform'])
+          && request.resource.data.time is int
+          && request.resource.data.deviceName is string
+          && request.resource.data.platform is string;
         allow update, delete: if false;
+      }
+
+      // Public signed Olm device keys only; never store private/session keys here.
+      match /e2eeDevices/{deviceId} {
+        function validPublicDevice(data) {
+          return data.keys().hasOnly([
+              'deviceId', 'protocol', 'signedPayload', 'signature',
+              'identityFingerprint', 'createdAt', 'updatedAt'
+            ])
+            && data.keys().hasAll([
+              'deviceId', 'protocol', 'signedPayload', 'signature',
+              'identityFingerprint', 'createdAt', 'updatedAt'
+            ])
+            && data.deviceId == deviceId
+            && deviceId.size() >= 8 && deviceId.size() <= 80
+            && data.protocol == 'm.olm.v1'
+            && data.signedPayload is string
+            && data.signedPayload.size() > 0
+            && data.signedPayload.size() <= 24000
+            && data.signature is string
+            && data.signature.size() >= 80
+            && data.signature.size() <= 100
+            && data.identityFingerprint is string
+            && data.identityFingerprint.size() == 64
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get, list: if signedIn();
+        allow create: if isOwner(uid) && validPublicDevice(request.resource.data);
+        allow update: if isOwner(uid)
+          && validPublicDevice(request.resource.data)
+          && resource.data.identityFingerprint == request.resource.data.identityFingerprint
+          && resource.data.deviceId == request.resource.data.deviceId
+          && resource.data.createdAt == request.resource.data.createdAt;
+        allow delete: if isOwner(uid);
+
+        // An OTK reservation is append-only and globally unique per public key.
+        // Rules cannot check the Ed25519-signed bundle, so clients verify the
+        // bundle and OTK membership before attempting this atomic transaction.
+        match /oneTimeKeyClaims/{keyId} {
+          allow get, list: if signedIn();
+          allow create: if signedIn()
+            && keyId.matches('^[a-f0-9]{64}$')
+            && request.resource.data.keys().hasOnly([
+              'ownerUid', 'deviceId', 'keyId', 'claimantUid', 'chatId', 'createdAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'ownerUid', 'deviceId', 'keyId', 'claimantUid', 'chatId', 'createdAt'
+            ])
+            && request.resource.data.ownerUid == uid
+            && request.resource.data.deviceId == deviceId
+            && request.resource.data.keyId == keyId
+            && request.resource.data.claimantUid == request.auth.uid
+            && request.resource.data.chatId is string
+            && request.resource.data.chatId.size() > 0
+            && request.resource.data.chatId.size() <= 128
+            && exists(/databases/$(database)/documents/chats/$(request.resource.data.chatId))
+            && get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.get('isGroup', false) != true
+            && get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members is list
+            && get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members.size() == 2
+            && request.auth.uid in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members
+            && uid in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.members
+            && request.resource.data.createdAt == request.time;
+          allow update, delete: if false;
+        }
       }
 
       // A story owner's feed entry is stored under the viewer's own user path.
@@ -465,6 +591,8 @@ service cloud.firestore {
         && request.resource.data.lastMessage is string
         && request.resource.data.lastMessageAt is int
         && request.resource.data.updatedAt is int
+        && request.resource.data.get('e2eeEnabled', false) != true
+        && request.resource.data.get('e2eeEnabledBy', []) == []
         && (
           (
             request.resource.data.get('isGroup', false) == true
@@ -518,6 +646,28 @@ service cloud.firestore {
               || !('pinnedBy' in request.resource.data)
               || request.resource.data.pinnedBy == request.auth.uid
             )
+          )
+          ||
+          // Private-chat E2EE is activated only after both members independently opt in.
+          (
+            resource.data.get('isGroup', false) != true
+            && resource.data.members is list
+            && resource.data.members.size() == 2
+            && request.resource.data.members == resource.data.members
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'e2eeEnabledBy', 'e2eeEnabled', 'updatedAt'
+            ])
+            && resource.data.get('e2eeEnabled', false) != true
+            && !(request.auth.uid in resource.data.get('e2eeEnabledBy', []))
+            && request.resource.data.e2eeEnabledBy is list
+            && request.resource.data.e2eeEnabledBy.size()
+              == resource.data.get('e2eeEnabledBy', []).size() + 1
+            && request.resource.data.e2eeEnabledBy.hasAll(resource.data.get('e2eeEnabledBy', []))
+            && request.resource.data.e2eeEnabledBy.hasAll([request.auth.uid])
+            && resource.data.members.hasAll(request.resource.data.e2eeEnabledBy)
+            && request.resource.data.e2eeEnabled
+              == request.resource.data.e2eeEnabledBy.hasAll(resource.data.members)
+            && request.resource.data.updatedAt is int
           )
           ||
           // Group administrators may change group membership and metadata.
@@ -576,6 +726,10 @@ service cloud.firestore {
           && privateChatIsUnblocked(
             get(/databases/$(database)/documents/chats/$(chatId)).data.members
           )
+          // Legacy plaintext schema must never accept records marked E2EE.
+          // Encrypted records are admitted only by the strict additive rule below.
+          && request.resource.data.get('e2ee', false) != true
+          && get(/databases/$(database)/documents/chats/$(chatId)).data.get('e2eeEnabled', false) != true
           && request.resource.data.senderId is string
           && request.resource.data.text is string
           && request.resource.data.imageUrl is string
@@ -617,8 +771,25 @@ service cloud.firestore {
             || request.resource.data.replyToText is string
           );
 
+        // Separate additive allow rule: strict encrypted-only schema, with no
+        // text/reply excerpts or arbitrary extra fields accepted.
+        allow create: if canAccessChatContent(chatId)
+          && privateChatIsUnblocked(
+            get(/databases/$(database)/documents/chats/$(chatId)).data.members
+          )
+          && validEncryptedOlmMessage(request.resource.data, chatId);
+
         allow update: if canAccessChatContent(chatId)
           && request.resource.data.senderId == resource.data.senderId
+          // Encrypted message protocol fields are immutable. Only receipts,
+          // per-user hide/star markers and reactions may change; plaintext
+          // edits/reply excerpts can never be introduced after encryption.
+          && (
+            resource.data.get('e2ee', false) != true
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'deliveredTo', 'readBy', 'hiddenFor', 'starredBy', 'reactions'
+            ])
+          )
           && (
             // Only the original sender can edit message text.
             (
