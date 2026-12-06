@@ -93,14 +93,11 @@ class E2eeOutgoingMessageCoordinator(
     }
 
     /**
-     * Creates an independent first-contact Olm envelope for every published
-     * device belonging to the same recipient account. Each device gets its
-     * own OTK claim and ratchet session; ciphertext is never copied between
-     * devices. The returned list is all-or-fail so callers cannot accidentally
-     * send a partial device fan-out as if it were complete.
-     *
-     * This method is for initial session establishment only. Later messages
-     * must use each device's corresponding established session separately.
+     * Legacy-shaped discovery helper, deliberately restricted to one device.
+     * Multi-device fan-out is disabled until every device's ratchet state and
+     * exact ciphertext can be staged atomically in one durable outbox commit.
+     * Use the durable first-contact enqueue API for an actual send; this
+     * method must never be treated as a completed multi-device delivery.
      */
     fun encryptInitialMessageForDevices(
         accountScope: String,
@@ -110,6 +107,9 @@ class E2eeOutgoingMessageCoordinator(
         plaintext: String
     ): Task<List<E2eeMessageEnvelope>> {
         require(recipientSnapshots.isNotEmpty()) { "Recipient has no published E2EE devices" }
+        require(recipientSnapshots.size == 1) {
+            "Multi-device fan-out is disabled until ratchets and ciphertexts can be committed atomically"
+        }
         val senderUid = requireAuthenticatedSender(accountScope, senderDeviceId)
         require(plaintext.isNotEmpty() && plaintext.length <= 64 * 1024) {
             "Invalid encrypted text size"
