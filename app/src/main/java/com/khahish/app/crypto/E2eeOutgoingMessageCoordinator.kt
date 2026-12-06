@@ -25,7 +25,7 @@ class E2eeOutgoingMessageCoordinator(
      * verified signed bundle, then converts the exact ratchet output to an
      * envelope bound to the sender and recipient device IDs.
      */
-    fun encryptFirstContact(
+    private fun encryptFirstContact(
         accountScope: String,
         senderDeviceId: String,
         recipientSnapshot: SignedOlmKeyBundle.Verified,
@@ -154,7 +154,7 @@ class E2eeOutgoingMessageCoordinator(
      * Encrypts a subsequent message on an existing session. A missing session,
      * changed recipient identity, or untrusted fingerprint fails closed.
      */
-    fun encryptEstablishedSession(
+    private fun encryptEstablishedSession(
         accountScope: String,
         senderDeviceId: String,
         recipientSnapshot: SignedOlmKeyBundle.Verified,
@@ -224,7 +224,7 @@ class E2eeOutgoingMessageCoordinator(
      * Resolves the established outbound session from the authenticated peer
      * device binding saved with the first-contact session pickle.
      */
-    fun encryptEstablishedSessionForDevice(
+    private fun encryptEstablishedSessionForDevice(
         accountScope: String,
         senderDeviceId: String,
         recipientSnapshot: SignedOlmKeyBundle.Verified,
