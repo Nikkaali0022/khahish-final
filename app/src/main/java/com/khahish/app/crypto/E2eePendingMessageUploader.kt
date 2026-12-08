@@ -64,8 +64,10 @@ class E2eePendingMessageUploader(
             uploaded.getResult(Exception::class.java)
             // The push worker sends a generic notification body and never reads
             // plaintext from this ciphertext-only message document.
-            val notificationDocumentId = "${messageId}_${pending.envelopes.first().recipientDeviceId}"
-            KhahishPushClient.notifyMessage(pending.chatId, notificationDocumentId)
+            // Dispatch each device's exact message document, not only the first envelope.
+            notificationDocumentIds(messageId, pending.envelopes).forEach { documentId ->
+                KhahishPushClient.notifyMessage(pending.chatId, documentId)
+            }
             val removed = outbox.remove(accountScope, messageId)
             check(removed || outbox.get(accountScope, messageId) == null) {
                 "Server acknowledged the encrypted message but its local queue record could not be removed"
@@ -124,6 +126,15 @@ class E2eePendingMessageUploader(
         }
     }
 
+    internal fun notificationDocumentIds(
+        messageId: String,
+        envelopes: List<E2eeMessageEnvelope>
+    ): List<String> {
+        require(messageId.matches(Regex("^[A-Za-z0-9_-]{8,128}$")))
+        require(envelopes.isNotEmpty())
+        require(envelopes.map { it.recipientDeviceId }.distinct().size == envelopes.size)
+        return envelopes.map { "${messageId}_${it.recipientDeviceId}" }
+    }
     private fun uploadOne(
         senderUid: String,
         pending: E2eePendingMessageStore.PendingMessage

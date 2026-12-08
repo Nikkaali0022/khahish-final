@@ -15,6 +15,23 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class E2eeAtomicOutboxStoreInstrumentedTest {
     @Test
+    fun pushNotificationDocumentIdsCoverEveryUniqueRecipientDevice() {
+        val uploader = E2eePendingMessageUploader(
+            E2eePendingMessageStore(InstrumentationRegistry.getInstrumentation().targetContext)
+        )
+        val messageId = "message_multi_device"
+        val envelopes = listOf(
+            E2eeMessageEnvelope("sender_device_01", "recipient_device_01", "session-one", """{"type":1,"body":"cipher-one"}"""),
+            E2eeMessageEnvelope("sender_device_01", "recipient_device_02", "session-two", """{"type":1,"body":"cipher-two"}"""),
+            E2eeMessageEnvelope("sender_device_01", "recipient_device_03", "session-three", """{"type":1,"body":"cipher-three"}""")
+        )
+        assertEquals(listOf(
+            "message_multi_device_recipient_device_01",
+            "message_multi_device_recipient_device_02",
+            "message_multi_device_recipient_device_03"
+        ), uploader.notificationDocumentIds(messageId, envelopes))
+    }
+    @Test
     fun accountStoreOutboxUsesSamePreferenceFileAndIsClearedOnAccountReset() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefsName = "e2ee_atomic_outbox_" + UUID.randomUUID().toString().replace("-", "")

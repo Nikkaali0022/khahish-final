@@ -13,9 +13,8 @@ import java.util.UUID
  * checks recipient device discovery/trust, commits ciphertext to the durable
  * local outbox with the ratchet update, then uploads that exact ciphertext.
  *
- * Until atomic multi-device ratchet staging is available, this API deliberately
- * requires exactly one registered device on both accounts rather than silently
- * omitting any of a participant's devices.
+ * Recipient-device fan-out is staged atomically; sender-account linked-device
+ * synchronization remains gated on a verified device-pairing flow.
  */
 class E2eeOutgoingMessageRepository(
     context: Context,
@@ -153,8 +152,8 @@ class E2eeOutgoingMessageRepository(
                         directory.fetchDeviceBundles(senderUid).continueWithTask { ownDevicesTask ->
                             val ownDevices = ownDevicesTask.getResult(Exception::class.java)
                                 ?: throw IllegalStateException("Sender device lookup returned no result")
-                            check(ownDevices.size == 1 && ownDevices.single().deviceId == deviceId) {
-                                "Secure text sending currently requires exactly one registered device on the sender account"
+                            check(ownDevices.any { it.deviceId == deviceId }) {
+                                "Current sender device is missing from the signed E2EE device directory"
                             }
 
                             directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
