@@ -167,6 +167,24 @@ class E2eeOutgoingMessageRepository(
                                     "Recipient has multiple E2EE devices; secure atomic multi-device delivery is not enabled yet"
                                 }
                                 val recipient = devices.single()
+                                // Enforce trust at the crypto boundary as well as in the UI.
+                                // This prevents any future caller from bypassing first-contact
+                                // verification or sending after an identity key change.
+                                val recipientTrust = trustStore.inspect(
+                                    recipient.ownerUid,
+                                    recipient.deviceId,
+                                    recipient.identityFingerprint
+                                )
+                                check(recipientTrust.state == E2eeIdentityTrustStore.State.TRUSTED) {
+                                    when (recipientTrust.state) {
+                                        E2eeIdentityTrustStore.State.FIRST_CONTACT ->
+                                            "Recipient encryption identity must be verified before sending"
+                                        E2eeIdentityTrustStore.State.KEY_CHANGED ->
+                                            "Recipient encryption identity changed; re-verification is required"
+                                        E2eeIdentityTrustStore.State.TRUSTED ->
+                                            "Recipient encryption identity is trusted"
+                                    }
+                                }
                                 val messageId = UUID.randomUUID().toString()
                                 val sentAt = System.currentTimeMillis()
                                 val existingSession = accountStore.findOutboundSession(
