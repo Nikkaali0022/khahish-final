@@ -3643,6 +3643,13 @@ fun ConversationScreen(
                 // repeated Firestore snapshots therefore cannot consume a ratchet twice.
                 snapshot.documents.filter { it.getBoolean("e2ee") == true }.forEach { encryptedDoc ->
                     val encryptedSenderUid = encryptedDoc.getString("senderId").orEmpty()
+                    // Fan-out writes one ciphertext document per recipient device.
+                    // Only the primary copy is shown on the sender; a recipient
+                    // processes only the envelope addressed to its local device.
+                    if (encryptedSenderUid == currentUserId &&
+                        encryptedDoc.getBoolean("e2eeFanoutPrimary") == false) return@forEach
+                    if (encryptedSenderUid != currentUserId &&
+                        encryptedDoc.getString("recipientDeviceId") != localE2eeDeviceId) return@forEach
                     if (encryptedSenderUid == currentUserId) {
                         // Sender-side plaintext is retained only in the Keystore-encrypted local cache.
                         val localCopy = runCatching {
@@ -3717,7 +3724,14 @@ fun ConversationScreen(
                     }
                 }
 
-                messages = snapshot.documents.map { doc ->
+                messages = snapshot.documents.filter { doc ->
+                    if (doc.getBoolean("e2ee") != true) true
+                    else if (doc.getString("senderId") == currentUserId) {
+                        doc.getBoolean("e2eeFanoutPrimary") != false
+                    } else {
+                        doc.getString("recipientDeviceId") == localE2eeDeviceId
+                    }
+                }.map { doc ->
                     val isEncrypted = doc.getBoolean("e2ee") == true
                     MessageItem(
                         id = doc.id,

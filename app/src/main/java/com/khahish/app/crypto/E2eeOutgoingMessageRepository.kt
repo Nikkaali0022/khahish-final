@@ -159,6 +159,7 @@ class E2eeOutgoingMessageRepository(
 
                             directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
                                 val devices = devicesTask.getResult(Exception::class.java)
+                                    ?.sortedBy { it.deviceId }
                                     ?: throw IllegalStateException("Recipient device lookup returned no result")
                                 check(devices.isNotEmpty()) {
                                     "Recipient has not registered an E2EE device"

@@ -195,6 +195,8 @@ class E2eePendingMessageUploader(
                         "readBy" to listOf(senderUid)
                     )
                     fields.putAll(envelope.toFirestoreFields())
+                    // One stable sender-side row represents this logical message.
+                    fields["e2eeFanoutPrimary"] = index == 0
                     pending.expiresAtMillis?.let { fields["expiresAt"] = it }
                     transaction.set(messageRefs[index], fields)
                 }
