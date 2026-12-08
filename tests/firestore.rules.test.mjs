@@ -17,7 +17,8 @@ import {
   arrayUnion,
   deleteField,
   query,
-  where
+  where,
+  serverTimestamp
 } from "firebase/firestore";
 
 const projectId = "demo-khahish-rules";
@@ -337,6 +338,241 @@ test("signed-in users may check an absent deterministic chat ID but cannot read 
   });
   await assertSucceeds(getDoc(doc(aliceDb, "chats/alice_carol")));
   await assertFails(getDoc(doc(db("bob"), "chats/alice_carol")));
+});
+
+test("private-chat E2EE requires independent consent from both members", async () => {
+  await seed("messageRequests/alice_bob", {
+    status: "accepted",
+    acceptedBy: "alice",
+    receiverUid: "alice",
+    senderUid: "bob"
+  });
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob"), {
+    members: ["alice", "bob"],
+    memberNames: { alice: "Alice", bob: "Bob" },
+    isGroup: false,
+    visibleToUids: [],
+    createdBy: "alice",
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now(),
+    e2eeEnabled: true,
+    e2eeEnabledBy: ["alice", "bob"]
+  }));
+
+  await seed("chats/alice_bob", {
+    members: ["alice", "bob"],
+    isGroup: false,
+    e2eeEnabled: false,
+    e2eeEnabledBy: [],
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+
+  await assertSucceeds(updateDoc(doc(db("alice"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice"],
+    e2eeEnabled: false,
+    updatedAt: Date.now()
+  }));
+
+  // One member cannot consent on behalf of the other.
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice", "bob"],
+    e2eeEnabled: true,
+    updatedAt: Date.now()
+  }));
+
+  await assertSucceeds(updateDoc(doc(db("bob"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice", "bob"],
+    e2eeEnabled: true,
+    updatedAt: Date.now()
+  }));
+
+  // Consent is one-way for this phase; it cannot be forged, silently removed,
+  // or changed after encryption has been activated.
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob"), {
+    e2eeEnabledBy: ["alice"],
+    e2eeEnabled: false,
+    updatedAt: Date.now()
+  }));
+});
+
+test("ciphertext-only Olm messages are allowed while plaintext fields are rejected", async () => {
+  await seed("chats/alice_bob", {
+    members: ["alice", "bob"],
+    isGroup: false,
+    e2eeEnabled: true,
+    e2eeEnabledBy: ["alice", "bob"],
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+
+  // Encrypted message device IDs must resolve to real published devices
+  // owned by the two authenticated chat participants.
+  await seed("users/alice/e2eeDevices/alice_device_01", {
+    deviceId: "alice_device_01", protocol: "m.olm.v1",
+    signedPayload: "signed payload", signature: "x".repeat(88),
+    identityFingerprint: "a".repeat(64), createdAt: new Date(), updatedAt: new Date()
+  });
+  await seed("users/bob/e2eeDevices/bob_device_0001", {
+    deviceId: "bob_device_0001", protocol: "m.olm.v1",
+    signedPayload: "signed payload", signature: "x".repeat(88),
+    identityFingerprint: "b".repeat(64), createdAt: new Date(), updatedAt: new Date()
+  });
+
+  const encrypted = {
+    senderId: "alice",
+    imageUrl: "",
+    mediaType: "text",
+    timestamp: Date.now(),
+    deliveredTo: [],
+    readBy: ["alice"],
+    e2ee: true,
+    e2eeVersion: 1,
+    e2eeProtocol: "m.olm.v1",
+    senderDeviceId: "alice_device_01",
+    recipientDeviceId: "bob_device_0001",
+    olmSessionId: "session-unique-test",
+    olmCiphertext: '{"type":1,"body":"opaque-ciphertext"}'
+  };
+
+  await assertSucceeds(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-valid"), encrypted));
+
+  // Once a chat opts into E2EE, even a legacy-shaped plaintext record is denied.
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/legacy-plaintext-in-e2ee-chat"), {
+    senderId: "alice",
+    text: "must never enter the E2EE chat in plaintext",
+    imageUrl: "",
+    mediaType: "text",
+    timestamp: Date.now(),
+    deliveredTo: [],
+    readBy: ["alice"]
+  }));
+
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-plaintext"), {
+    ...encrypted, text: "plaintext must not be stored"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-reply-plaintext"), {
+    ...encrypted, replyToText: "plaintext reply preview"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-forged-sender"), {
+    ...encrypted, senderId: "bob"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-invalid-version"), {
+    ...encrypted, e2eeVersion: 42
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-forged-sender-device"), {
+    ...encrypted, senderDeviceId: "mallory_device01"
+  }));
+  await assertFails(setDoc(doc(db("alice"), "chats/alice_bob/messages/olm-forged-recipient-device"), {
+    ...encrypted, recipientDeviceId: "mallory_device01"
+  }));
+
+  // Once encrypted, the body and protocol envelope cannot be converted back
+  // into a plaintext-editable record. Safe per-user metadata remains mutable.
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob/messages/olm-valid"), {
+    text: "plaintext injected after encryption",
+    editedAt: Date.now()
+  }));
+  await assertFails(updateDoc(doc(db("alice"), "chats/alice_bob/messages/olm-valid"), {
+    replyToText: "plaintext reply injected after encryption"
+  }));
+  await assertSucceeds(updateDoc(doc(db("bob"), "chats/alice_bob/messages/olm-valid"), {
+    reactions: { bob: "👍" }
+  }));
+  await assertSucceeds(updateDoc(doc(db("bob"), "chats/alice_bob/messages/olm-valid"), {
+    deliveredTo: ["bob"],
+    readBy: ["alice", "bob"]
+  }));
+});
+
+
+test("Olm OTK claims are restricted to members of the target one-to-one chat", async () => {
+  await seed("chats/alice_bob", {
+    members: ["alice", "bob"],
+    isGroup: false,
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+  await seed("chats/alice_carol", {
+    members: ["alice", "carol"],
+    isGroup: false,
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+  await seed("users/bob/e2eeDevices/bob_device01", {
+    deviceId: "bob_device01",
+    protocol: "m.olm.v1",
+    signedPayload: "signed payload",
+    signature: "x".repeat(88),
+    identityFingerprint: "a".repeat(64),
+    createdAt: new Date(),
+    updatedAt: new Date()
+  });
+
+  const claimData = {
+    ownerUid: "bob",
+    deviceId: "bob_device01",
+    keyId: "b".repeat(64),
+    claimantUid: "alice",
+    chatId: "alice_bob",
+    createdAt: serverTimestamp()
+  };
+  const claimPath = "users/bob/e2eeDevices/bob_device01/oneTimeKeyClaims/";
+  await assertSucceeds(setDoc(doc(db("alice"), claimPath + claimData.keyId), claimData));
+  // Reservation is single-use, even for the same authenticated sender/chat.
+  await assertFails(setDoc(doc(db("alice"), claimPath + claimData.keyId), claimData));
+  // A device owner cannot burn its own published pre-key inventory.
+  const selfClaim = {
+    ...claimData,
+    keyId: "a".repeat(64),
+    claimantUid: "bob",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("bob"), claimPath + selfClaim.keyId), selfClaim));
+
+  await seed("chats/alice_group_otk", {
+    members: ["alice", "bob", "carol"],
+    isGroup: true,
+    lastMessage: "",
+    lastMessageAt: 0,
+    updatedAt: Date.now()
+  });
+  const groupClaim = {
+    ...claimData,
+    keyId: "e".repeat(64),
+    chatId: "alice_group_otk",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + groupClaim.keyId), groupClaim));
+
+  const absentChatClaim = {
+    ...claimData,
+    keyId: "f".repeat(64),
+    chatId: "missing_chat",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + absentChatClaim.keyId), absentChatClaim));
+
+  const otherChatClaim = {
+    ...claimData,
+    keyId: "c".repeat(64),
+    chatId: "alice_carol",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + otherChatClaim.keyId), otherChatClaim));
+
+  const outsiderClaim = {
+    ...claimData,
+    keyId: "d".repeat(64),
+    claimantUid: "carol",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("alice"), claimPath + outsiderClaim.keyId), outsiderClaim));
 });
 
 test("messages cannot be created while impersonating another chat member", async () => {

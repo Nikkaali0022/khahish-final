@@ -91,6 +91,16 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.firebase.auth.FirebaseAuth
+import android.util.Log
+import com.khahish.app.crypto.E2eeDeviceDirectory
+import com.khahish.app.crypto.E2eeDeviceIdStore
+import com.khahish.app.crypto.KhahishOlmAccountStore
+import com.khahish.app.crypto.E2eeIdentityTrustStore
+import com.khahish.app.crypto.E2eeIncomingMessageStore
+import com.khahish.app.crypto.E2eeIncomingMessageProcessor
+import com.khahish.app.crypto.E2eeFirestoreIncomingMessageRepository
+import com.khahish.app.crypto.E2eePendingMessageUploader
+import com.khahish.app.crypto.E2eeOutgoingMessageRepository
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -112,6 +122,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -222,7 +233,8 @@ data class MessageItem(
     val localPreviewUri: String = "",
     val uploadUri: String = "",
     val uploadFailed: Boolean = false,
-    val deleteLocalFileAfterUpload: Boolean = false
+    val deleteLocalFileAfterUpload: Boolean = false,
+    val isEncrypted: Boolean = false
 )
 
 private fun privateChatId(uid1: String, uid2: String): String =
@@ -325,9 +337,90 @@ class MainActivity : ComponentActivity() {
         if (presenceUid != null && presenceUid != newUid) updateKhahishPresence(presenceUid, false)
         if (newUid != null && presenceUid != newUid) {
             KhahishMessagingService.syncCurrentToken(this@MainActivity)
+            registerE2eeDeviceIdentity(newUid)
         }
         presenceUid = newUid
         if (appInForeground) updateKhahishPresence(newUid, true)
+    }
+
+    /** Register a stable signed Olm device identity after Firebase login.
+     * This is discovery groundwork only; message encryption remains gated until
+     * receive/decrypt, trust UI, OTK lifecycle, and plaintext-leak paths are connected.
+     */
+    private fun registerE2eeDeviceIdentity(uid: String) {
+        // Registration is best-effort while offline, but a failed first upload
+        // must not leave this account's signed device bundle unpublished forever.
+        // The local account + OTK pool are persisted before every upload attempt,
+        // so retries reuse the same identity and never regenerate keys blindly.
+        val retryHandler = Handler(Looper.getMainLooper())
+        val maxAttempts = 4
+
+        fun attempt(number: Int) {
+            Thread {
+                try {
+                    val deviceId = E2eeDeviceIdStore(applicationContext).getOrCreate(uid)
+                    val accountStore = KhahishOlmAccountStore(applicationContext)
+                    accountStore.loadOrCreate(uid)
+                    E2eeDeviceDirectory().publishOwnDevice(accountStore, uid, deviceId)
+                        .addOnSuccessListener {
+                            Log.i("KhahishE2EE", "Signed device directory published")
+                            uploadPendingE2eeMessages(uid, accountStore, 1)
+                        }
+                        .addOnFailureListener { error ->
+                            Log.w("KhahishE2EE", "Device directory publish attempt $number failed", error)
+                            if (number < maxAttempts && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                                val delayMs = 15_000L * (1L shl (number - 1))
+                                retryHandler.postDelayed({ attempt(number + 1) }, delayMs)
+                            }
+                        }
+                } catch (error: Exception) {
+                    Log.w("KhahishE2EE", "Local E2EE identity setup attempt $number failed", error)
+                    if (number < maxAttempts && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                        val delayMs = 15_000L * (1L shl (number - 1))
+                        retryHandler.postDelayed({ attempt(number + 1) }, delayMs)
+                    }
+                }
+            }.start()
+        }
+
+        attempt(1)
+    }
+
+    /** Retry exact ciphertext already committed to the local Olm outbox after sign-in. */
+    private fun uploadPendingE2eeMessages(
+        uid: String,
+        accountStore: KhahishOlmAccountStore,
+        attempt: Int
+    ) {
+        if (FirebaseAuth.getInstance().currentUser?.uid != uid) return
+        try {
+            E2eePendingMessageUploader(
+                accountStore.pendingMessageStore(),
+                localMessageStore = E2eeIncomingMessageStore(this)
+            ).uploadPending(uid)
+                .addOnSuccessListener { result ->
+                    if (result.acknowledgedMessages > 0) {
+                        Log.i("KhahishE2EE", "Uploaded ${result.acknowledgedMessages} queued encrypted message(s)")
+                    }
+                }
+                .addOnFailureListener { error ->
+                    Log.w("KhahishE2EE", "Encrypted outbox upload attempt $attempt failed", error)
+                    if (attempt < 5 && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                        val delayMs = 10_000L * (1L shl (attempt - 1))
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            uploadPendingE2eeMessages(uid, accountStore, attempt + 1)
+                        }, delayMs)
+                    }
+                }
+        } catch (error: Exception) {
+            Log.w("KhahishE2EE", "Encrypted outbox upload attempt $attempt could not start", error)
+            if (attempt < 5 && FirebaseAuth.getInstance().currentUser?.uid == uid) {
+                val delayMs = 10_000L * (1L shl (attempt - 1))
+                Handler(Looper.getMainLooper()).postDelayed({
+                    uploadPendingE2eeMessages(uid, accountStore, attempt + 1)
+                }, delayMs)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -2950,6 +3043,24 @@ fun ConversationScreen(
     }
     var text by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(listOf<MessageItem>()) }
+    var decryptedE2eeMessages by remember(chat.id) { mutableStateOf(emptyMap<String, String>()) }
+    var e2eeProcessingMessageIds by remember(chat.id) { mutableStateOf(emptySet<String>()) }
+    val localE2eeDeviceId = remember(currentUserId) {
+        E2eeDeviceIdStore(context).getOrCreate(currentUserId)
+    }
+    val localE2eeMessageStore = remember(currentUserId) {
+        E2eeIncomingMessageStore(context)
+    }
+    val incomingE2eeRepository = remember(currentUserId) {
+        val accountStore = KhahishOlmAccountStore(context)
+        val trustStore = E2eeIdentityTrustStore(context, auth)
+        val processor = E2eeIncomingMessageProcessor(accountStore, trustStore, auth)
+        E2eeFirestoreIncomingMessageRepository(
+            auth = auth,
+            firestore = db,
+            processorFactory = { processor }
+        )
+    }
     var liveLocations by remember(chat.id) { mutableStateOf(emptyMap<String, LiveLocationPoint>()) }
     var showLiveLocationOptions by remember { mutableStateOf(false) }
     var pendingLiveLocationDuration by remember { mutableStateOf(0L) }
@@ -2975,6 +3086,8 @@ fun ConversationScreen(
     var peerBio by remember { mutableStateOf("") }
     var showMediaPreviews by remember(chat.id) { mutableStateOf(true) }
     var notificationsMuted by remember(chat.id) { mutableStateOf(false) }
+    var e2eeEnabled by remember(chat.id) { mutableStateOf(false) }
+    var e2eeEnabledBy by remember(chat.id) { mutableStateOf(emptyList<String>()) }
     var chatBubbleColorHex by remember(chat.id) { mutableStateOf("#18A889") }
     var chatWallpaperColorHex by remember(chat.id) { mutableStateOf("#F4F8F7") }
     var chatWallpaperImageUrl by remember(chat.id) { mutableStateOf("") }
@@ -2989,6 +3102,14 @@ fun ConversationScreen(
             mapOf(key to value, "updatedAt" to System.currentTimeMillis()),
             SetOptions.merge()
         ).addOnFailureListener { showToast(context, "Could not save chat setting: ${it.message}") }
+    }
+
+    DisposableEffect(currentUserId, chat.id) {
+        val encryptionRegistration = chatRef.addSnapshotListener { snapshot, _ ->
+            e2eeEnabled = snapshot?.getBoolean("e2eeEnabled") == true
+            e2eeEnabledBy = snapshot?.get("e2eeEnabledBy") as? List<String> ?: emptyList()
+        }
+        onDispose { encryptionRegistration.remove() }
     }
 
     DisposableEffect(currentUserId, chat.id) {
@@ -3083,6 +3204,10 @@ fun ConversationScreen(
     }
 
     fun queueChatMedia(uri: Uri, mediaType: String, caption: String = "") {
+        if (e2eeEnabled) {
+            showToast(context, "End-to-end encrypted chats currently support text only. Media was not queued or uploaded.")
+            return
+        }
         val queueId = "kh_offline_" + java.util.UUID.randomUUID().toString().replace("-", "")
         val pending = MessageItem(
             id = queueId,
@@ -3460,18 +3585,161 @@ fun ConversationScreen(
     }
 
     DisposableEffect(chat.id, currentUserId) {
+        fun decryptAfterIdentityVerification(encryptedDoc: com.google.firebase.firestore.DocumentSnapshot) {
+            chatRef.get().addOnSuccessListener { chatSnapshot ->
+                incomingE2eeRepository.decryptIfEncrypted(
+                    chat = chatSnapshot,
+                    message = encryptedDoc,
+                    currentDeviceId = localE2eeDeviceId
+                ).addOnSuccessListener { decrypted ->
+                    e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                    if (decrypted != null && decrypted.chatId == chat.id &&
+                        FirebaseAuth.getInstance().currentUser?.uid == currentUserId) {
+                        decryptedE2eeMessages = decryptedE2eeMessages +
+                            (decrypted.messageId to decrypted.plaintext)
+                        messages = messages.map { item ->
+                            if (item.id == decrypted.messageId) item.copy(text = decrypted.plaintext)
+                            else item
+                        }
+                        val delivered = encryptedDoc.get("deliveredTo") as? List<*>
+                            ?: emptyList<Any>()
+                        val read = encryptedDoc.get("readBy") as? List<*>
+                            ?: emptyList<Any>()
+                        val receiptUpdates = mutableMapOf<String, Any>()
+                        if (currentUserId !in delivered) {
+                            receiptUpdates["deliveredTo"] = FieldValue.arrayUnion(currentUserId)
+                        }
+                        if (readReceiptsEnabled && currentUserId !in read) {
+                            receiptUpdates["readBy"] = FieldValue.arrayUnion(currentUserId)
+                        }
+                        if (receiptUpdates.isNotEmpty()) encryptedDoc.reference.update(receiptUpdates)
+                    }
+                }.addOnFailureListener { failure ->
+                    e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                    Log.w("KhahishE2EE", "Incoming encrypted message blocked: ${encryptedDoc.id}", failure)
+                }
+            }.addOnFailureListener { failure ->
+                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                Log.w("KhahishE2EE", "Could not validate encrypted chat membership: ${encryptedDoc.id}", failure)
+            }
+        }
+
         val messagesRegistration = chatRef.collection("messages")
             .orderBy("timestamp", Query.Direction.ASCENDING)
             .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
 
-                messages = snapshot.documents.map { doc ->
+                snapshot.documentChanges
+                    .filter {
+                        it.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED &&
+                            it.document.getBoolean("e2ee") == true
+                    }
+                    .forEach { removed ->
+                        localE2eeMessageStore.remove(currentUserId, removed.document.id)
+                    }
+
+                // Decrypt E2EE documents off the legacy plaintext mapping path.
+                // The account store persists the receive ratchet and local inbox atomically;
+                // repeated Firestore snapshots therefore cannot consume a ratchet twice.
+                snapshot.documents.filter { it.getBoolean("e2ee") == true }.forEach { encryptedDoc ->
+                    val encryptedSenderUid = encryptedDoc.getString("senderId").orEmpty()
+                    // Fan-out writes one ciphertext document per recipient device.
+                    // Only the primary copy is shown on the sender; a recipient
+                    // processes only the envelope addressed to its local device.
+                    if (encryptedSenderUid == currentUserId &&
+                        encryptedDoc.getBoolean("e2eeFanoutPrimary") == false) return@forEach
+                    if (encryptedSenderUid != currentUserId &&
+                        encryptedDoc.getString("recipientDeviceId") != localE2eeDeviceId) return@forEach
+                    if (encryptedSenderUid == currentUserId) {
+                        // Sender-side plaintext is retained only in the Keystore-encrypted local cache.
+                        val localCopy = runCatching {
+                            localE2eeMessageStore.get(currentUserId, encryptedDoc.id)
+                        }.getOrNull()
+                        val ciphertext = encryptedDoc.getString("olmCiphertext").orEmpty()
+                        val ciphertextHash = MessageDigest.getInstance("SHA-256")
+                            .digest(ciphertext.toByteArray(Charsets.UTF_8))
+                            .joinToString("") { "%02x".format(it) }
+                        if (localCopy != null && localCopy.chatId == chat.id &&
+                            localCopy.senderUid == currentUserId &&
+                            localCopy.ciphertextSha256 == ciphertextHash) {
+                            decryptedE2eeMessages = decryptedE2eeMessages +
+                                (encryptedDoc.id to localCopy.plaintext)
+                        }
+                    }
+                    if (encryptedSenderUid != currentUserId &&
+                        encryptedDoc.id !in decryptedE2eeMessages &&
+                        encryptedDoc.id !in e2eeProcessingMessageIds) {
+                        e2eeProcessingMessageIds = e2eeProcessingMessageIds + encryptedDoc.id
+                        val senderUid = encryptedDoc.getString("senderId").orEmpty()
+                        val senderDeviceId = encryptedDoc.getString("senderDeviceId").orEmpty()
+                        E2eeOutgoingMessageRepository(context).inspectRecipientDevices(senderUid)
+                            .addOnSuccessListener { senderDevices ->
+                                val senderDevice = senderDevices.firstOrNull { it.deviceId == senderDeviceId }
+                                when (senderDevice?.state) {
+                                    E2eeIdentityTrustStore.State.TRUSTED ->
+                                        decryptAfterIdentityVerification(encryptedDoc)
+                                    E2eeIdentityTrustStore.State.FIRST_CONTACT -> {
+                                        val fingerprint = senderDevice.fingerprint.chunked(4)
+                                            .joinToString(" ").uppercase(Locale.ROOT)
+                                        android.app.AlertDialog.Builder(context)
+                                            .setTitle("Verify sender encryption identity")
+                                            .setMessage(
+                                                "Sender device: ${senderDevice.deviceId}\n\n" +
+                                                    "Security fingerprint:\n$fingerprint\n\n" +
+                                                    "Compare this full fingerprint with the sender using a separate trusted channel. Only confirm if every group matches."
+                                            )
+                                            .setPositiveButton("I verified this fingerprint") { _, _ ->
+                                                E2eeOutgoingMessageRepository(context)
+                                                    .confirmFirstContact(senderUid, senderDevice.deviceId, senderDevice.fingerprint)
+                                                    .addOnSuccessListener {
+                                                        decryptAfterIdentityVerification(encryptedDoc)
+                                                    }
+                                                    .addOnFailureListener { failure ->
+                                                        e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                                        showToast(context, "Sender identity verification failed: ${failure.message}")
+                                                    }
+                                            }
+                                            .setNegativeButton("Cancel") { _, _ ->
+                                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                            }
+                                            .setOnCancelListener {
+                                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                            }
+                                            .show()
+                                    }
+                                    E2eeIdentityTrustStore.State.KEY_CHANGED -> {
+                                        e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                        showToast(context, "Sender encryption identity changed. Message remains blocked.")
+                                    }
+                                    null -> {
+                                        e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                        showToast(context, "Sender device identity could not be verified.")
+                                    }
+                                }
+                            }
+                            .addOnFailureListener { failure ->
+                                e2eeProcessingMessageIds = e2eeProcessingMessageIds - encryptedDoc.id
+                                Log.w("KhahishE2EE", "Could not verify sender device: ${encryptedDoc.id}", failure)
+                            }
+                    }
+                }
+
+                messages = snapshot.documents.filter { doc ->
+                    if (doc.getBoolean("e2ee") != true) true
+                    else if (doc.getString("senderId") == currentUserId) {
+                        doc.getBoolean("e2eeFanoutPrimary") != false
+                    } else {
+                        doc.getString("recipientDeviceId") == localE2eeDeviceId
+                    }
+                }.map { doc ->
+                    val isEncrypted = doc.getBoolean("e2ee") == true
                     MessageItem(
                         id = doc.id,
+                        isEncrypted = isEncrypted,
                         senderId = doc.getString("senderId") ?: "",
-                        text = doc.getString("text") ?: "",
-                        imageUrl = doc.getString("imageUrl") ?: "",
-                        mediaType = doc.getString("mediaType") ?: "text",
+                        text = if (isEncrypted) decryptedE2eeMessages[doc.id] ?: "Encrypted message" else doc.getString("text") ?: "",
+                        imageUrl = if (isEncrypted) "" else doc.getString("imageUrl") ?: "",
+                        mediaType = if (isEncrypted) "text" else doc.getString("mediaType") ?: "text",
                         timestamp = doc.getLong("timestamp") ?: 0L,
                         deliveredTo = doc.get("deliveredTo") as? List<String>
                             ?: emptyList(),
@@ -3481,7 +3749,7 @@ fun ConversationScreen(
                             ?: emptyList(),
                         expiresAt = doc.getLong("expiresAt") ?: 0L,
                         replyToMessageId = doc.getString("replyToMessageId") ?: "",
-                        replyToText = doc.getString("replyToText") ?: "",
+                        replyToText = if (isEncrypted) "" else doc.getString("replyToText") ?: "",
                         reactions = (doc.get("reactions") as? Map<*, *>)?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }?.toMap() ?: emptyMap(),
                         editedAt = doc.getLong("editedAt") ?: 0L,
                         starredBy = doc.get("starredBy") as? List<String> ?: emptyList(),
@@ -3494,6 +3762,9 @@ fun ConversationScreen(
                 snapshot.documents.forEach { doc ->
                     val expiry = doc.getLong("expiresAt") ?: 0L
                     if (expiry > 0L && expiry <= System.currentTimeMillis()) {
+                        if (doc.getBoolean("e2ee") == true) {
+                            localE2eeMessageStore.remove(currentUserId, doc.id)
+                        }
                         doc.reference.delete()
                     }
                 }
@@ -3501,6 +3772,11 @@ fun ConversationScreen(
                 // Sirf un messages par receipt update karein
                 // jin par current user ki receipt abhi maujood nahi.
                 snapshot.documents.forEach { doc ->
+                    // Do not mark an encrypted message delivered/read until its
+                    // authenticated sender identity and ciphertext have decrypted.
+                    if (doc.getBoolean("e2ee") == true && doc.id !in decryptedE2eeMessages) {
+                        return@forEach
+                    }
                     val senderId = doc.getString("senderId") ?: ""
                     val delivered = doc.get("deliveredTo") as? List<*>
                         ?: emptyList<Any>()
@@ -3603,7 +3879,10 @@ fun ConversationScreen(
                 IconButton(onClick = { showDeleteOptions = true }) {
                     Icon(Icons.Default.DeleteOutline, "Delete")
                 }
-                IconButton(onClick = { showForwardDialog = true }) {
+                IconButton(
+                    enabled = selectedMessageIds.isNotEmpty() && messages.none { it.id in selectedMessageIds && it.isEncrypted },
+                    onClick = { showForwardDialog = true }
+                ) {
                     Icon(Icons.Default.Forward, "Forward")
                 }
                 Box {
@@ -3623,7 +3902,7 @@ fun ConversationScreen(
                                 selectedOne?.let { item ->
                                     chatRef.update(mapOf(
                                         "pinnedMessageId" to item.id,
-                                        "pinnedMessageText" to item.text.ifBlank { item.mediaType.replaceFirstChar { ch -> ch.uppercase() } },
+                                        "pinnedMessageText" to if (item.isEncrypted) "Encrypted message" else item.text.ifBlank { item.mediaType.replaceFirstChar { ch -> ch.uppercase() } },
                                         "pinnedBy" to currentUserId,
                                         "pinnedAt" to System.currentTimeMillis()
                                     )).addOnSuccessListener {
@@ -3636,7 +3915,7 @@ fun ConversationScreen(
                         DropdownMenuItem(
                             text = { Text("Edit") },
                             leadingIcon = { Icon(Icons.Default.Edit, null) },
-                            enabled = selectedMessageIds.size == 1 && selectedOne?.senderId == currentUserId &&
+                            enabled = selectedMessageIds.size == 1 && selectedOne?.isEncrypted != true && selectedOne?.senderId == currentUserId &&
                                 selectedOne?.mediaType == "text" &&
                                 (System.currentTimeMillis() - (selectedOne?.timestamp ?: 0L) <= 15 * 60 * 1000L),
                             onClick = {
@@ -3765,6 +4044,54 @@ fun ConversationScreen(
                     }
                     DropdownMenu(expanded = chatMenuExpanded, onDismissRequest = { chatMenuExpanded = false }) {
                         if (!chat.isGroup) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            e2eeEnabled -> "End-to-end encryption enabled"
+                                            currentUserId in e2eeEnabledBy -> "Waiting for contact to enable encryption"
+                                            else -> "Enable end-to-end encryption"
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Lock, null) },
+                                enabled = !e2eeEnabled && currentUserId !in e2eeEnabledBy,
+                                onClick = {
+                                    chatMenuExpanded = false
+                                    db.runTransaction { transaction ->
+                                        val latest = transaction.get(chatRef)
+                                        val members = (latest.get("members") as? List<*>)
+                                            ?.filterIsInstance<String>() ?: emptyList()
+                                        check(members.size == 2 && currentUserId in members) {
+                                            "End-to-end encryption is available only in private chats"
+                                        }
+                                        check(latest.getBoolean("e2eeEnabled") != true) {
+                                            "End-to-end encryption is already enabled"
+                                        }
+                                        val accepted = (latest.get("e2eeEnabledBy") as? List<*>)
+                                            ?.filterIsInstance<String>() ?: emptyList()
+                                        check(currentUserId !in accepted) {
+                                            "You have already opted in to end-to-end encryption"
+                                        }
+                                        val updated = (accepted + currentUserId).distinct()
+                                        val enabled = updated.containsAll(members)
+                                        transaction.update(chatRef, mapOf(
+                                            "e2eeEnabledBy" to updated,
+                                            "e2eeEnabled" to enabled,
+                                            "updatedAt" to System.currentTimeMillis()
+                                        ))
+                                        enabled
+                                    }.addOnSuccessListener { enabled ->
+                                        showToast(
+                                            context,
+                                            if (enabled) "End-to-end encryption is now enabled for both members."
+                                            else "Your consent is saved. Waiting for the other member."
+                                        )
+                                    }.addOnFailureListener { error ->
+                                        showToast(context, "Could not update encryption consent: ${error.message}")
+                                    }
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("View contact") },
                                 leadingIcon = { Icon(Icons.Default.Person, null) },
@@ -4448,11 +4775,20 @@ fun ConversationScreen(
                                 isUploading || isSending -> Unit
                                 isRecordingVoice -> { if (voiceHapticsEnabled) voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress); finishVoiceRecording(true) }
                                 message.isNotBlank() -> {
-                                    text = ""; updateTyping(false); isSending = true
+                                    val encryptedChatSend = e2eeEnabled
+                                    if (!encryptedChatSend) text = ""
+                                    updateTyping(false); isSending = true
                                     sendChatMessage(chatRef, currentUserId, message, "", "text", context,
                                         replyToMessageId = replyTarget?.id.orEmpty(),
-                                        replyToText = replyTarget?.text?.ifBlank { replyTarget?.mediaType ?: "Media" }.orEmpty()
-                                    ) { isSending = false; replyTarget = null }
+                                        replyToText = if (replyTarget?.isEncrypted == true) "" else replyTarget?.text?.ifBlank { replyTarget?.mediaType ?: "Media" }.orEmpty(),
+                                        onEncryptedSuccess = {
+                                            if (encryptedChatSend) text = ""
+                                            replyTarget = null
+                                        }
+                                    ) {
+                                        isSending = false
+                                        if (!encryptedChatSend) replyTarget = null
+                                    }
                                 }
                                 ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                                     voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -4580,6 +4916,11 @@ fun ConversationScreen(
                                             forwarding = true
                                             val targetRef = db.collection("chats").document(privateChatId(currentUserId, target.uid))
                                             targetRef.get().addOnSuccessListener { existing ->
+                                                if (messages.any { it.id in selectedMessageIds && it.isEncrypted }) {
+                                                    forwarding = false
+                                                    showToast(context, "Encrypted messages cannot be forwarded until secure re-encryption is available.")
+                                                    return@addOnSuccessListener
+                                                }
                                                 if (!existing.exists()) {
                                                     forwarding = false
                                                     showToast(context, "Send a message request and wait for acceptance before forwarding.")
@@ -4795,7 +5136,9 @@ fun ConversationScreen(
                 TextButton(onClick = {
                     val target = editTarget ?: return@TextButton
                     val updated = editText.trim()
-                    if (updated.isBlank()) {
+                    if (target.isEncrypted) {
+                        showToast(context, "Encrypted messages cannot be edited in this version.")
+                    } else if (updated.isBlank()) {
                         showToast(context, "Message cannot be empty.")
                     } else if (System.currentTimeMillis() - target.timestamp > 15 * 60 * 1000L) {
                         showToast(context, "The 15-minute edit window has expired.")
@@ -4838,7 +5181,7 @@ fun ConversationScreen(
                             DropdownMenuItem(
                                 text = { Text("Edit") },
                                 leadingIcon = { Icon(Icons.Default.Edit, null) },
-                                enabled = target.senderId == currentUserId &&
+                                enabled = !target.isEncrypted && target.senderId == currentUserId &&
                                     target.mediaType == "text" &&
                                     target.text.isNotBlank() &&
                                     System.currentTimeMillis() - target.timestamp <= 15 * 60 * 1000L,
@@ -4852,6 +5195,7 @@ fun ConversationScreen(
                             DropdownMenuItem(
                                 text = { Text("Forward") },
                                 leadingIcon = { Icon(Icons.Default.Forward, null) },
+                                enabled = !target.isEncrypted,
                                 onClick = {
                                     selectedMessageIds = setOf(target.id)
                                     reactionTarget = null
@@ -4965,11 +5309,9 @@ fun ConversationScreen(
     }
 
     if (showSecurityCodeInfo) {
-        AlertDialog(
-            onDismissRequest = { showSecurityCodeInfo = false },
-            title = { Text("Verify security code") },
-            text = { Text("Security-code verification will become available when end-to-end encryption is enabled for Khahish chats. No unverified code is shown here.") },
-            confirmButton = { TextButton(onClick = { showSecurityCodeInfo = false }) { Text("OK") } }
+        E2eeIdentityVerificationDialog(
+            ownerUid = chat.peerUid,
+            onDismiss = { showSecurityCodeInfo = false }
         )
     }
     if (showPeerPicture && peerPhotoUrl.isNotBlank()) Dialog(onDismissRequest = { showPeerPicture = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -5072,6 +5414,13 @@ fun ConversationScreen(
                     maxLines = 3,
                     enabled = !isUploading
                 )
+                if (e2eeEnabled) {
+                    Text(
+                        "End-to-end encrypted chats currently support text only. This media will not be uploaded.",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp
+                    )
+                }
                 if (isUploading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green)
                     Text("Uploading media…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
@@ -5091,7 +5440,7 @@ fun ConversationScreen(
                     ) { Text("Cancel") }
                     Button(
                         modifier = Modifier.weight(1f),
-                        enabled = !isUploading && !isSending,
+                        enabled = !isUploading && !isSending && !e2eeEnabled,
                         onClick = {
                             val uri = pendingChatMediaUri ?: return@Button
                             val type = pendingChatMediaType
@@ -5612,6 +5961,7 @@ private fun sendChatMessage(
     context: Context,
     replyToMessageId: String = "",
     replyToText: String = "",
+    onEncryptedSuccess: () -> Unit = {},
     onComplete: () -> Unit
 ) {
     val now = System.currentTimeMillis()
@@ -5623,6 +5973,98 @@ private fun sendChatMessage(
     fun sendUsingCachedSettings(chatSnapshot: com.google.firebase.firestore.DocumentSnapshot?) {
         fun sendNow() {
             val duration = chatSnapshot?.getLong("disappearingDurationMs") ?: 0L
+            val expiresAtMillis = if (duration > 0L) now + duration else null
+            // E2EE-enabled chats must use the ciphertext-only repository; never fall back to plaintext.
+            if (chatSnapshot?.getBoolean("e2eeEnabled") == true) {
+                val members = chatSnapshot.get("members") as? List<*> ?: emptyList<Any>()
+                val recipientUid = members.filterIsInstance<String>().firstOrNull { it != senderId }.orEmpty()
+                if (mediaType != "text" || replyToMessageId.isNotBlank() || recipientUid.isBlank()) {
+                    completeOnce()
+                    showToast(context, "This encrypted chat currently supports text messages without reply excerpts.")
+                    return
+                }
+                val e2eeRepository = E2eeOutgoingMessageRepository(context)
+                fun sendAfterTrustConfirmation() {
+                    e2eeRepository.sendText(
+                        chatRef.id,
+                        recipientUid,
+                        messageText,
+                        expiresAtMillis = expiresAtMillis
+                    )
+                        .addOnSuccessListener {
+                            onEncryptedSuccess()
+                            completeOnce()
+                            showToast(context, "Encrypted message sent securely")
+                        }
+                        .addOnFailureListener { error ->
+                            completeOnce()
+                            showToast(context, "Encrypted send was not confirmed. Your draft is kept; a saved secure copy will retry if it reached the outbox. ${error.message}")
+                            fun retryQueuedOutbox(attempt: Int) {
+                                if (attempt > 5) return
+                                val delayMs = 10_000L * (1L shl (attempt - 1))
+                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                    try {
+                                        E2eePendingMessageUploader(
+                                            KhahishOlmAccountStore(context).pendingMessageStore(),
+                                            localMessageStore = E2eeIncomingMessageStore(context)
+                                        ).uploadPending(senderId)
+                                            .addOnFailureListener { retryQueuedOutbox(attempt + 1) }
+                                    } catch (_: Exception) {
+                                        retryQueuedOutbox(attempt + 1)
+                                    }
+                                }, delayMs)
+                            }
+                            retryQueuedOutbox(1)
+                        }
+                }
+                e2eeRepository.inspectRecipientDevices(recipientUid)
+                    .addOnSuccessListener { devices ->
+                        if (devices.size != 1) {
+                            completeOnce()
+                            showToast(context, "Secure send currently requires exactly one registered recipient device.")
+                            return@addOnSuccessListener
+                        }
+                        val device = devices.single()
+                        when (device.state) {
+                            E2eeIdentityTrustStore.State.TRUSTED -> sendAfterTrustConfirmation()
+                            E2eeIdentityTrustStore.State.KEY_CHANGED -> {
+                                completeOnce()
+                                showToast(context, "Recipient encryption identity changed. Verify it again before sending.")
+                            }
+                            E2eeIdentityTrustStore.State.FIRST_CONTACT -> {
+                                val fingerprint = device.fingerprint.chunked(4).joinToString(" ")
+                                    .uppercase(Locale.ROOT)
+                                android.app.AlertDialog.Builder(context)
+                                    .setTitle("Verify recipient encryption identity")
+                                    .setMessage(
+                                        "Recipient device: ${device.deviceId}\n\n" +
+                                            "Security fingerprint:\n$fingerprint\n\n" +
+                                            "Compare this entire fingerprint with the recipient using a separate trusted channel (for example, in person). Only confirm if every group matches. A valid server signature alone does not prove this is the person you intended."
+                                    )
+                                    .setPositiveButton("I verified this fingerprint") { _, _ ->
+                                        e2eeRepository.confirmFirstContact(
+                                            recipientUid,
+                                            device.deviceId,
+                                            device.fingerprint
+                                        ).addOnSuccessListener {
+                                            sendAfterTrustConfirmation()
+                                        }.addOnFailureListener { error ->
+                                            completeOnce()
+                                            showToast(context, "Identity verification failed: ${error.message}")
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel") { _, _ -> completeOnce() }
+                                    .setOnCancelListener { completeOnce() }
+                                    .show()
+                            }
+                        }
+                    }
+                    .addOnFailureListener { error ->
+                        completeOnce()
+                        showToast(context, "Could not verify recipient encryption identity: ${error.message}")
+                    }
+                return
+            }
             val data = hashMapOf<String, Any>(
                 "senderId" to senderId,
                 "text" to messageText,
