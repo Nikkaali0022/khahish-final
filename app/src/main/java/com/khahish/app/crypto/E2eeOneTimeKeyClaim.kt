@@ -101,6 +101,115 @@ class E2eeOneTimeKeyClaim(
         }
     }
 
+    /**
+     * Atomically reserves one OTK for each recipient device in a single
+     * multi-device first-contact operation. All live device bundles and claim
+     * documents are read before any write, so Firestore commits either the
+     * complete reservation set or none of it.
+     */
+    data class ClaimTarget(
+        val verifiedBundle: SignedOlmKeyBundle.Verified,
+        val oneTimeKey: String
+    )
+
+    fun claimBatch(
+        targets: List<ClaimTarget>,
+        chatId: String
+    ): Task<Void> {
+        val claimantUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Sign in before claiming Olm one-time keys")
+        require(targets.isNotEmpty() && targets.size <= 100) {
+            "Multi-device OTK claim must contain 1..100 recipient devices"
+        }
+        require(chatId.isNotBlank() && chatId.length <= 128 && !chatId.contains('/')) {
+            "Invalid chat ID for OTK reservation"
+        }
+        val checked = targets.map { target ->
+            val bundle = SignedOlmKeyBundle.revalidateSnapshot(target.verifiedBundle)
+            require(bundle.ownerUid != claimantUid) {
+                "Do not claim one-time keys from your own account in recipient fan-out"
+            }
+            require(bundle.deviceId.matches(DEVICE_ID_PATTERN))
+            require(target.oneTimeKey.matches(KEY_PATTERN) &&
+                bundle.oneTimeKeys.contains(target.oneTimeKey)) {
+                "One-time key is not part of its verified recipient bundle"
+            }
+            bundle to target.oneTimeKey
+        }
+        val ownerUids = checked.map { it.first.ownerUid }.distinct()
+        require(ownerUids.size == 1) { "Batch OTK claim must target one recipient account" }
+        require(checked.map { it.first.deviceId }.distinct().size == checked.size) {
+            "Batch OTK claim contains duplicate recipient devices"
+        }
+
+        val ownerUid = ownerUids.single()
+        val chatRef = firestore.collection("chats").document(chatId)
+        val deviceRefs = checked.map { (bundle, _) ->
+            firestore.collection("users").document(ownerUid)
+                .collection("e2eeDevices").document(bundle.deviceId)
+        }
+        val claimRefs = checked.map { (bundle, key) ->
+            firestore.collection("users").document(ownerUid)
+                .collection("e2eeDevices").document(bundle.deviceId)
+                .collection("oneTimeKeyClaims").document(sha256Hex(key))
+        }
+        require(claimRefs.map { it.path }.distinct().size == claimRefs.size) {
+            "Batch OTK claim contains duplicate key reservations"
+        }
+
+        return firestore.runTransaction { transaction ->
+            val chat = transaction.get(chatRef)
+            val devices = deviceRefs.map(transaction::get)
+            val claims = claimRefs.map(transaction::get)
+
+            val members = chat.get("members") as? List<*>
+            check(chat.exists() && members != null && members.size == 2
+                && members.contains(claimantUid) && members.contains(ownerUid)
+                && chat.getBoolean("isGroup") != true) {
+                "OTK batch reservation requires a valid one-to-one chat"
+            }
+
+            checked.forEachIndexed { index, (bundle, key) ->
+                val device = devices[index]
+                check(device.exists()
+                    && device.getString("deviceId") == bundle.deviceId
+                    && device.getString("protocol") == E2eeDeviceDirectory.PROTOCOL) {
+                    "Recipient device is no longer published"
+                }
+                val payload = device.getString("signedPayload")
+                    ?: throw IllegalStateException("Recipient signed key payload is missing")
+                val signature = device.getString("signature")
+                    ?: throw IllegalStateException("Recipient key signature is missing")
+                val live = SignedOlmKeyBundle.verify(
+                    org.json.JSONObject().put("signedPayload", payload)
+                        .put("signature", signature).toString(),
+                    ownerUid,
+                    bundle.deviceId
+                )
+                check(device.getString("identityFingerprint") == live.identityFingerprint
+                    && live.identityFingerprint == bundle.identityFingerprint
+                    && live.oneTimeKeys.contains(key)) {
+                    "Recipient device key changed during atomic OTK reservation"
+                }
+                check(!claims[index].exists()) {
+                    "An OTK in this multi-device reservation was already claimed; refresh all keys"
+                }
+            }
+
+            checked.forEachIndexed { index, (bundle, key) ->
+                transaction.set(claimRefs[index], mapOf(
+                    "ownerUid" to ownerUid,
+                    "deviceId" to bundle.deviceId,
+                    "keyId" to sha256Hex(key),
+                    "chatId" to chatId,
+                    "claimantUid" to claimantUid,
+                    "createdAt" to FieldValue.serverTimestamp()
+                ))
+            }
+            null
+        }
+    }
+
     private fun sha256Hex(value: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest(value.toByteArray(Charsets.UTF_8))
