@@ -152,8 +152,8 @@ class E2eeOutgoingMessageRepository(
                         directory.fetchDeviceBundles(senderUid).continueWithTask { ownDevicesTask ->
                             val ownDevices = ownDevicesTask.getResult(Exception::class.java)
                                 ?: throw IllegalStateException("Sender device lookup returned no result")
-                            check(ownDevices.any { it.deviceId == deviceId }) {
-                                "Current sender device is missing from the signed E2EE device directory"
+                            check(ownDevices.size == 1 && ownDevices.single().deviceId == deviceId) {
+                                "Sender-account linked-device synchronization is not yet enabled; this account has multiple registered E2EE devices"
                             }
 
                             directory.fetchDeviceBundles(recipientUid).continueWithTask { devicesTask ->
