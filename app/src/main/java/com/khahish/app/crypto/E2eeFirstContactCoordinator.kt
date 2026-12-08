@@ -29,13 +29,13 @@ class E2eeFirstContactCoordinator(
     fun reserveDeviceKeys(
         recipientDevices: List<SignedOlmKeyBundle.Verified>,
         chatId: String
-    ): Task<Void> {
+    ): Task<List<String>> {
         require(recipientDevices.isNotEmpty())
         val devices = recipientDevices.map(SignedOlmKeyBundle::revalidateSnapshot)
         require(devices.map { it.ownerUid }.distinct().size == 1)
         require(devices.map { it.deviceId }.distinct().size == devices.size)
         val availableAttempts = devices.minOf { it.oneTimeKeys.size }
-        val completion = com.google.android.gms.tasks.TaskCompletionSource<Void>()
+        val completion = com.google.android.gms.tasks.TaskCompletionSource<List<String>>()
         fun tryKeyIndex(index: Int) {
             if (index >= availableAttempts) {
                 completion.trySetException(IllegalStateException(
@@ -47,7 +47,7 @@ class E2eeFirstContactCoordinator(
                 E2eeOneTimeKeyClaim.ClaimTarget(device, device.oneTimeKeys[index])
             }
             claimStore.claimBatch(batch, chatId)
-                .addOnSuccessListener { completion.trySetResult(null) }
+                .addOnSuccessListener { completion.trySetResult(batch.map { it.oneTimeKey }) }
                 .addOnFailureListener { error ->
                     val duplicateClaim = generateSequence(error as Throwable?) { it.cause }
                         .mapNotNull { it.message }

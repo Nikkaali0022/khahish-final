@@ -182,15 +182,17 @@ class E2eeOutgoingMessageCoordinator(
         if (firstContactDevices.any { it.recipient.oneTimeKeys.isEmpty() }) {
             throw IllegalStateException("A recipient device has no available OTK; refresh its signed bundle")
         }
-        val reserveTask = if (firstContactDevices.isEmpty()) Tasks.forResult<Void>(null)
+        val reserveTask = if (firstContactDevices.isEmpty()) Tasks.forResult(emptyList<String>())
             else firstContact.reserveDeviceKeys(firstContactDevices.map { it.recipient }, chatId)
 
         return reserveTask.continueWith { reserved ->
-            reserved.getResult(Exception::class.java)
+            val reservedKeys = reserved.getResult(Exception::class.java)
+                ?: throw IllegalStateException("Atomic OTK reservation returned no key set")
+            var reservedKeyIndex = 0
             val targets = devices.map { device ->
                 val recipient = SignedOlmKeyBundle.revalidateSnapshot(device.recipient)
                 val key = if (device.existingSessionId == null)
-                    recipient.oneTimeKeys.first() else null
+                    reservedKeys[reservedKeyIndex++] else null
                 KhahishOlmAccountStore.DeviceEncryptionTarget(
                     ownerUid = recipient.ownerUid,
                     deviceId = recipient.deviceId,
