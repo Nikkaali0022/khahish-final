@@ -330,6 +330,8 @@ service cloud.firestore {
             && request.resource.data.deviceId == deviceId
             && request.resource.data.keyId == keyId
             && request.resource.data.claimantUid == request.auth.uid
+            // The recipient must not consume its own published OTK pool.
+            && request.resource.data.claimantUid != uid
             && request.resource.data.chatId is string
             && request.resource.data.chatId.size() > 0
             && request.resource.data.chatId.size() <= 128

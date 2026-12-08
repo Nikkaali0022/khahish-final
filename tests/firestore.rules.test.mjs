@@ -526,6 +526,14 @@ test("Olm OTK claims are restricted to members of the target one-to-one chat", a
   await assertSucceeds(setDoc(doc(db("alice"), claimPath + claimData.keyId), claimData));
   // Reservation is single-use, even for the same authenticated sender/chat.
   await assertFails(setDoc(doc(db("alice"), claimPath + claimData.keyId), claimData));
+  // A device owner cannot burn its own published pre-key inventory.
+  const selfClaim = {
+    ...claimData,
+    keyId: "a".repeat(64),
+    claimantUid: "bob",
+    createdAt: serverTimestamp()
+  };
+  await assertFails(setDoc(doc(db("bob"), claimPath + selfClaim.keyId), selfClaim));
 
   await seed("chats/alice_group_otk", {
     members: ["alice", "bob", "carol"],
