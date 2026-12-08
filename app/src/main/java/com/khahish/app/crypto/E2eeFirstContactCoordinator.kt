@@ -21,12 +21,44 @@ class E2eeFirstContactCoordinator(
     private val accountStore: KhahishOlmAccountStore = KhahishOlmAccountStore(context),
     private val trustStore: E2eeIdentityTrustStore = E2eeIdentityTrustStore(context, auth)
 ) {
-    /** Reserve all recipient-device OTKs in one Firestore transaction. */
+    /**
+     * Atomically reserves one OTK per device. If a published OTK was already
+     * consumed, retry the whole transaction with the next key index; never
+     * continue with a partially reserved device set.
+     */
     fun reserveDeviceKeys(
-        targets: List<E2eeOneTimeKeyClaim.ClaimTarget>,
+        recipientDevices: List<SignedOlmKeyBundle.Verified>,
         chatId: String
-    ): Task<Void> = claimStore.claimBatch(targets, chatId)
-
+    ): Task<Void> {
+        require(recipientDevices.isNotEmpty())
+        val devices = recipientDevices.map(SignedOlmKeyBundle::revalidateSnapshot)
+        require(devices.map { it.ownerUid }.distinct().size == 1)
+        require(devices.map { it.deviceId }.distinct().size == devices.size)
+        val availableAttempts = devices.minOf { it.oneTimeKeys.size }
+        val completion = com.google.android.gms.tasks.TaskCompletionSource<Void>()
+        fun tryKeyIndex(index: Int) {
+            if (index >= availableAttempts) {
+                completion.trySetException(IllegalStateException(
+                    "No common unclaimed OTK index remains for recipient-device fan-out; refresh published keys"
+                ))
+                return
+            }
+            val batch = devices.map { device ->
+                E2eeOneTimeKeyClaim.ClaimTarget(device, device.oneTimeKeys[index])
+            }
+            claimStore.claimBatch(batch, chatId)
+                .addOnSuccessListener { completion.trySetResult(null) }
+                .addOnFailureListener { error ->
+                    val duplicateClaim = generateSequence(error as Throwable?) { it.cause }
+                        .mapNotNull { it.message }
+                        .any { it.contains("already been claimed", ignoreCase = true) }
+                    if (duplicateClaim) tryKeyIndex(index + 1)
+                    else completion.trySetException(error)
+                }
+        }
+        tryKeyIndex(0)
+        return completion.task
+    }
     fun encryptInitialMessage(
         accountScope: String,
         recipient: SignedOlmKeyBundle.Verified,

@@ -182,14 +182,8 @@ class E2eeOutgoingMessageCoordinator(
         if (firstContactDevices.any { it.recipient.oneTimeKeys.isEmpty() }) {
             throw IllegalStateException("A recipient device has no available OTK; refresh its signed bundle")
         }
-        val claims = firstContactDevices.map { device ->
-            E2eeOneTimeKeyClaim.ClaimTarget(
-                SignedOlmKeyBundle.revalidateSnapshot(device.recipient),
-                device.recipient.oneTimeKeys.first()
-            )
-        }
-        val reserveTask = if (claims.isEmpty()) Tasks.forResult<Void>(null)
-            else firstContact.reserveDeviceKeys(claims, chatId)
+        val reserveTask = if (firstContactDevices.isEmpty()) Tasks.forResult<Void>(null)
+            else firstContact.reserveDeviceKeys(firstContactDevices.map { it.recipient }, chatId)
 
         return reserveTask.continueWith { reserved ->
             reserved.getResult(Exception::class.java)
