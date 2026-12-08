@@ -32,6 +32,12 @@ class E2eeAtomicOutboxStoreInstrumentedTest {
                     recipientDeviceId = "recipient_device_01",
                     sessionId = "olm-session-atomic",
                     olmMessageJson = """{"type":1,"body":"retryable-ciphertext"}"""
+                ),
+                E2eeMessageEnvelope(
+                    senderDeviceId = "sender_device_01",
+                    recipientDeviceId = "recipient_device_02",
+                    sessionId = "olm-session-atomic-02",
+                    olmMessageJson = """{"type":1,"body":"retryable-ciphertext-device-2"}"""
                 )
             )
         )

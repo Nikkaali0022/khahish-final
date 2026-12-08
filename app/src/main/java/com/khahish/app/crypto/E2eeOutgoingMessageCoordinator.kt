@@ -150,6 +150,74 @@ class E2eeOutgoingMessageCoordinator(
         return chain
     }
 
+    data class DeviceTarget(
+        val recipient: SignedOlmKeyBundle.Verified,
+        val existingSessionId: String? = null
+    )
+
+    /**
+     * Multi-device text fan-out. Identity trust is checked for every device
+     * before any OTK is reserved; first-contact reservations are atomic, and
+     * the account store commits all ratchets and exact envelopes together.
+     */
+    fun encryptDeviceFanoutAndEnqueue(
+        accountScope: String,
+        senderDeviceId: String,
+        devices: List<DeviceTarget>,
+        messageId: String,
+        chatId: String,
+        createdAtMillis: Long,
+        plaintext: String,
+        expiresAtMillis: Long? = null
+    ): Task<List<E2eeMessageEnvelope>> {
+        require(devices.isNotEmpty() && devices.size <= 100)
+        val verified = devices.map { SignedOlmKeyBundle.revalidateSnapshot(it.recipient) }
+        val recipientUid = verified.first().ownerUid
+        require(verified.all { it.ownerUid == recipientUid })
+        require(verified.map { it.deviceId }.distinct().size == verified.size)
+        require(recipientUid != auth.currentUser?.uid)
+        verified.forEach(::requireTrusted)
+
+        val firstContactDevices = devices.filter { it.existingSessionId == null }
+        if (firstContactDevices.any { it.recipient.oneTimeKeys.isEmpty() }) {
+            throw IllegalStateException("A recipient device has no available OTK; refresh its signed bundle")
+        }
+        val claims = firstContactDevices.map { device ->
+            E2eeOneTimeKeyClaim.ClaimTarget(
+                SignedOlmKeyBundle.revalidateSnapshot(device.recipient),
+                device.recipient.oneTimeKeys.first()
+            )
+        }
+        val reserveTask = if (claims.isEmpty()) Tasks.forResult<Void>(null)
+            else firstContact.reserveDeviceKeys(claims, chatId)
+
+        return reserveTask.continueWith { reserved ->
+            reserved.getResult(Exception::class.java)
+            val targets = devices.map { device ->
+                val recipient = SignedOlmKeyBundle.revalidateSnapshot(device.recipient)
+                val key = if (device.existingSessionId == null)
+                    recipient.oneTimeKeys.first() else null
+                KhahishOlmAccountStore.DeviceEncryptionTarget(
+                    ownerUid = recipient.ownerUid,
+                    deviceId = recipient.deviceId,
+                    curve25519 = recipient.curve25519,
+                    oneTimeKey = key,
+                    existingSessionId = device.existingSessionId
+                )
+            }
+            accountStore.encryptForDevicesAndEnqueue(
+                accountScope = accountScope,
+                senderDeviceId = senderDeviceId,
+                targets = targets,
+                messageId = messageId,
+                chatId = chatId,
+                createdAtMillis = createdAtMillis,
+                plaintext = plaintext,
+                expiresAtMillis = expiresAtMillis
+            )
+        }
+    }
+
     /**
      * Encrypts a subsequent message on an existing session. A missing session,
      * changed recipient identity, or untrusted fingerprint fails closed.

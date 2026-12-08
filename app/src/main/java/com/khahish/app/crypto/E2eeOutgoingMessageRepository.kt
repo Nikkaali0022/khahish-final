@@ -163,65 +163,47 @@ class E2eeOutgoingMessageRepository(
                                 check(devices.isNotEmpty()) {
                                     "Recipient has not registered an E2EE device"
                                 }
-                                check(devices.size == 1) {
-                                    "Recipient has multiple E2EE devices; secure atomic multi-device delivery is not enabled yet"
-                                }
-                                val recipient = devices.single()
-                                // Enforce trust at the crypto boundary as well as in the UI.
-                                // This prevents any future caller from bypassing first-contact
-                                // verification or sending after an identity key change.
-                                val recipientTrust = trustStore.inspect(
-                                    recipient.ownerUid,
-                                    recipient.deviceId,
-                                    recipient.identityFingerprint
-                                )
-                                check(recipientTrust.state == E2eeIdentityTrustStore.State.TRUSTED) {
-                                    when (recipientTrust.state) {
-                                        E2eeIdentityTrustStore.State.FIRST_CONTACT ->
-                                            "Recipient encryption identity must be verified before sending"
-                                        E2eeIdentityTrustStore.State.KEY_CHANGED ->
-                                            "Recipient encryption identity changed; re-verification is required"
-                                        E2eeIdentityTrustStore.State.TRUSTED ->
-                                            "Recipient encryption identity is trusted"
+                                // Every recipient device must be trusted; fan-out is all-or-nothing.
+                                devices.forEach { recipient ->
+                                    val status = trustStore.inspect(
+                                        recipient.ownerUid, recipient.deviceId,
+                                        recipient.identityFingerprint
+                                    )
+                                    check(status.state == E2eeIdentityTrustStore.State.TRUSTED) {
+                                        when (status.state) {
+                                            E2eeIdentityTrustStore.State.FIRST_CONTACT ->
+                                                "Recipient device identity must be verified before sending"
+                                            E2eeIdentityTrustStore.State.KEY_CHANGED ->
+                                                "Recipient device identity changed; re-verification is required"
+                                            E2eeIdentityTrustStore.State.TRUSTED -> "Trusted"
+                                        }
                                     }
                                 }
                                 val messageId = UUID.randomUUID().toString()
                                 val sentAt = System.currentTimeMillis()
-                                val existingSession = accountStore.findOutboundSession(
-                                    senderUid, recipient.ownerUid, recipient.deviceId
-                                )
-
-                                if (existingSession != null) {
-                                    coordinator.encryptEstablishedSessionAndEnqueue(
-                                        accountScope = senderUid,
-                                        senderDeviceId = deviceId,
-                                        recipientSnapshot = recipient,
-                                        messageId = messageId,
-                                        chatId = chatId,
-                                        createdAtMillis = sentAt,
-                                        plaintext = plaintext,
-                                        expiresAtMillis = expiresAtMillis
+                                val fanout = devices.map { recipient ->
+                                    E2eeOutgoingMessageCoordinator.DeviceTarget(
+                                        recipient = recipient,
+                                        existingSessionId = accountStore.findOutboundSession(
+                                            senderUid, recipient.ownerUid, recipient.deviceId
+                                        )
                                     )
+                                }
+                                coordinator.encryptDeviceFanoutAndEnqueue(
+                                    accountScope = senderUid,
+                                    senderDeviceId = deviceId,
+                                    devices = fanout,
+                                    messageId = messageId,
+                                    chatId = chatId,
+                                    createdAtMillis = sentAt,
+                                    plaintext = plaintext,
+                                    expiresAtMillis = expiresAtMillis
+                                ).continueWithTask { encrypted ->
+                                    encrypted.getResult(Exception::class.java)
+                                        ?: throw IllegalStateException("Device fan-out returned no ciphertext")
                                     uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
                                         uploaded.getResult(Exception::class.java)
                                         SendResult(messageId, sentAt)
-                                    }
-                                } else {
-                                    coordinator.encryptFirstContactAndEnqueue(
-                                        accountScope = senderUid,
-                                        senderDeviceId = deviceId,
-                                        recipientSnapshot = recipient,
-                                        messageId = messageId,
-                                        chatId = chatId,
-                                        createdAtMillis = sentAt,
-                                        plaintext = plaintext
-                                    ).continueWithTask { encrypted ->
-                                        encrypted.getResult(Exception::class.java)
-                                            ?: throw IllegalStateException("First-contact encryption returned no envelope")
-                                        uploader.uploadMessage(senderUid, messageId).continueWith { uploaded ->
-                                            uploaded.getResult(Exception::class.java)
-                                            SendResult(messageId, sentAt)
-                                        }
                                     }
                                 }
                             }

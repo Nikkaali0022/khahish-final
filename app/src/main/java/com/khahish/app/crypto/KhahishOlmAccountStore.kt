@@ -245,6 +245,112 @@ class KhahishOlmAccountStore(
         return encrypted
     }
 
+    data class DeviceEncryptionTarget(
+        val ownerUid: String,
+        val deviceId: String,
+        val curve25519: String,
+        val oneTimeKey: String? = null,
+        val existingSessionId: String? = null
+    )
+
+    /**
+     * Encrypts for several recipient devices and commits every advanced/new
+     * session pickle plus the complete exact-ciphertext envelope set in one
+     * SharedPreferences transaction. Each device has its own Olm session.
+     * First-contact OTK claims must already have succeeded atomically.
+     */
+    @Synchronized
+    fun encryptForDevicesAndEnqueue(
+        accountScope: String,
+        senderDeviceId: String,
+        targets: List<DeviceEncryptionTarget>,
+        messageId: String,
+        chatId: String,
+        createdAtMillis: Long,
+        plaintext: String,
+        expiresAtMillis: Long? = null
+    ): List<E2eeMessageEnvelope> {
+        validateScope(accountScope)
+        require(senderDeviceId.matches(Regex("^[A-Za-z0-9_-]{8,80}$")))
+        require(targets.isNotEmpty() && targets.size <= 100)
+        require(targets.map { it.deviceId }.distinct().size == targets.size)
+        require(targets.map { it.ownerUid }.distinct().size == 1)
+        require(targets.all { it.ownerUid.isNotBlank() && it.ownerUid != accountScope })
+        require(targets.all { it.deviceId.matches(Regex("^[A-Za-z0-9_-]{8,80}$")) })
+        require(targets.all { (it.oneTimeKey == null) xor (it.existingSessionId == null) }) {
+            "Each device target must specify exactly one OTK or existing session"
+        }
+        require(targets.mapNotNull { it.existingSessionId }.distinct().size ==
+            targets.count { it.existingSessionId != null }) {
+            "Device fan-out contains duplicate Olm session IDs"
+        }
+        require(messageId.matches(Regex("^[A-Za-z0-9_-]{8,128}$")))
+        require(chatId.isNotBlank() && chatId.length <= 256)
+        require(createdAtMillis >= 0)
+        require(plaintext.isNotEmpty() && plaintext.toByteArray(Charsets.UTF_8).size <= 64 * 1024)
+        require(expiresAtMillis == null || expiresAtMillis > createdAtMillis)
+
+        val account = readAccountBundle(accountScope)
+        val pickleKey = account.getString("pickleKey")
+        val accountPickle = account.getString("pickle")
+        val created = targets.map { target ->
+            val response = if (target.existingSessionId != null) {
+                val current = readSession(accountScope, target.existingSessionId)
+                JSONObject(NativeE2eeBridge.nativeEncryptOlmMessage(current, pickleKey, plaintext))
+            } else {
+                JSONObject(NativeE2eeBridge.nativeCreateOutboundSession(
+                    accountPickle, pickleKey, target.curve25519,
+                    target.oneTimeKey!!, plaintext
+                ))
+            }
+            val sessionId = response.getString("sessionId")
+            target.existingSessionId?.let { check(it == sessionId) {
+                "Native Olm ratchet returned an unexpected session ID"
+            } }
+            Triple(target, sessionId, response)
+        }
+        val envelopes = created.map { (target, sessionId, response) ->
+            E2eeMessageEnvelope.fromEncryptedText(
+                senderDeviceId = senderDeviceId,
+                recipientDeviceId = target.deviceId,
+                encrypted = EncryptedText(sessionId, response.getString("message"))
+            )
+        }
+        val pending = E2eePendingMessageStore.PendingMessage(
+            messageId = messageId,
+            chatId = chatId,
+            createdAtMillis = createdAtMillis,
+            envelopes = envelopes,
+            localPlaintext = plaintext,
+            expiresAtMillis = expiresAtMillis
+        )
+
+        val editor = preferences.edit()
+        val sessionIds = readSessionIndex(accountScope).toMutableSet()
+        created.forEach { (target, sessionId, response) ->
+            val alias = sessionAlias(accountScope, sessionId)
+            val blob = vault.encrypt(alias, response.getString("sessionPickle")
+                .toByteArray(Charsets.UTF_8), sessionAad(accountScope, sessionId))
+            val encoded = JSONObject()
+                .put("v", blob.version)
+                .put("iv", Base64.encodeToString(blob.iv, Base64.NO_WRAP))
+                .put("ct", Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP))
+            editor.putString(sessionStorageKey(accountScope, sessionId),
+                Base64.encodeToString(encoded.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+            editor.putString(peerSessionKey(accountScope, target.ownerUid, target.deviceId), sessionId)
+            sessionIds.add(sessionId)
+        }
+        editor.putString(sessionIndexKey(accountScope), JSONArray(sessionIds.sorted()).toString())
+        check(E2eePendingMessageStore(appContext, preferenceFile)
+            .stageEnqueue(editor, accountScope, pending)) {
+            "Pending message ID already exists; refusing to replace ciphertext"
+        }
+        check(editor.commit()) {
+            "Could not atomically commit multi-device Olm sessions and ciphertext outbox"
+        }
+        return envelopes
+    }
+
     /** Establishes a receive session; account OTK consumption and session state are stored encrypted. */
     @Synchronized
     fun acceptPreKeyMessage(

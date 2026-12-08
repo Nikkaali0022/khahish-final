@@ -21,6 +21,12 @@ class E2eeFirstContactCoordinator(
     private val accountStore: KhahishOlmAccountStore = KhahishOlmAccountStore(context),
     private val trustStore: E2eeIdentityTrustStore = E2eeIdentityTrustStore(context, auth)
 ) {
+    /** Reserve all recipient-device OTKs in one Firestore transaction. */
+    fun reserveDeviceKeys(
+        targets: List<E2eeOneTimeKeyClaim.ClaimTarget>,
+        chatId: String
+    ): Task<Void> = claimStore.claimBatch(targets, chatId)
+
     fun encryptInitialMessage(
         accountScope: String,
         recipient: SignedOlmKeyBundle.Verified,
