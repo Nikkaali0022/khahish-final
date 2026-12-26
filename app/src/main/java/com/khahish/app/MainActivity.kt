@@ -748,9 +748,9 @@ fun KhahishApp() {
             outlineVariant = Color(0xFFD8E5E0)
         )
     ,
-        typography = Typography(defaultFontFamily = KhahishFontOptions.family(selectedFont))
+        typography = khahishTypography(selectedFont)
     ) {
-        CompositionLocalProvider(LocalDensity provides LocalDensity.current.copy(fontScale = appFontScale)) {
+        CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density, appFontScale)) {
         SideEffect {
             val activityWindow = (appContext as? Activity)?.window
             activityWindow?.let { systemWindow ->
@@ -1100,6 +1100,28 @@ fun KhahishApp() {
         }
         }
     }
+}
+
+private fun khahishTypography(fontName: String): Typography {
+    val base = Typography()
+    val family = KhahishFontOptions.family(fontName)
+    return base.copy(
+        displayLarge = base.displayLarge.copy(fontFamily = family),
+        displayMedium = base.displayMedium.copy(fontFamily = family),
+        displaySmall = base.displaySmall.copy(fontFamily = family),
+        headlineLarge = base.headlineLarge.copy(fontFamily = family),
+        headlineMedium = base.headlineMedium.copy(fontFamily = family),
+        headlineSmall = base.headlineSmall.copy(fontFamily = family),
+        titleLarge = base.titleLarge.copy(fontFamily = family),
+        titleMedium = base.titleMedium.copy(fontFamily = family),
+        titleSmall = base.titleSmall.copy(fontFamily = family),
+        bodyLarge = base.bodyLarge.copy(fontFamily = family),
+        bodyMedium = base.bodyMedium.copy(fontFamily = family),
+        bodySmall = base.bodySmall.copy(fontFamily = family),
+        labelLarge = base.labelLarge.copy(fontFamily = family),
+        labelMedium = base.labelMedium.copy(fontFamily = family),
+        labelSmall = base.labelSmall.copy(fontFamily = family)
+    )
 }
 
 @Composable
@@ -3141,12 +3163,18 @@ fun ConversationScreen(
         }
     }
 
-    fun queueChatMedia(uri: Uri, mediaType: String, caption: String = "") {
+    fun queueChatMedia(
+        uri: Uri,
+        mediaType: String,
+        caption: String = "",
+        sourceFileToDelete: File? = null
+    ) {
         val queueId = "kh_offline_" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val createdAt = System.currentTimeMillis()
         val pending = MessageItem(
             id = queueId,
             senderId = currentUserId, text = caption, mediaType = mediaType,
-            timestamp = System.currentTimeMillis(), uploadProgress = 0,
+            timestamp = createdAt, uploadProgress = 0,
             localPreviewUri = uri.toString(), uploadUri = uri.toString()
         )
         pendingMediaMessages = pendingMediaMessages + pending
@@ -3156,15 +3184,21 @@ fun ConversationScreen(
             if (lastIndex >= 0) messageListState.animateScrollToItem(lastIndex)
         }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            var localFile: File? = null
             try {
-                val directory = File(context.filesDir, "khahish-outbox").apply { if (!exists() && !mkdirs()) error("Could not create local media queue") }
-                val suffix = uri.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
-                val localFile = File(directory, "$queueId.$suffix")
+                val directory = File(context.filesDir, "khahish-outbox").apply {
+                    if (!exists() && !mkdirs()) error("Could not create local media queue")
+                }
+                val suffix = uri.lastPathSegment?.substringAfterLast('.', "")
+                    ?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
+                localFile = File(directory, "$queueId.$suffix")
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     localFile.outputStream().use { output -> input.copyTo(output) }
                 } ?: error("Selected attachment is no longer accessible")
+                if (!localFile.exists() || localFile.length() == 0L) {
+                    error("The selected attachment is empty")
+                }
                 val localUri = Uri.fromFile(localFile).toString()
-                pendingMediaMessages = pendingMediaMessages.map { if (it.id == queueId) it.copy(uploadUri = localUri, localPreviewUri = localUri) else it }
                 KhahishDurableOutbox.enqueue(context, KhahishOutboxItem(
                     id = queueId,
                     chatId = chatRef.id,
@@ -3172,11 +3206,21 @@ fun ConversationScreen(
                     localFilePath = localFile.absolutePath,
                     mediaType = mediaType,
                     caption = caption,
-                    createdAt = pending.timestamp
+                    createdAt = createdAt
                 ))
+                sourceFileToDelete?.delete()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    pendingMediaMessages = pendingMediaMessages.map {
+                        if (it.id == queueId) it.copy(uploadUri = localUri, localPreviewUri = localUri) else it
+                    }
+                }
             } catch (error: Exception) {
-                pendingMediaMessages = pendingMediaMessages.filterNot { it.id == queueId }
-                showToast(context, "Could not save attachment to the offline queue: ${error.message}")
+                localFile?.delete()
+                sourceFileToDelete?.delete()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    pendingMediaMessages = pendingMediaMessages.filterNot { it.id == queueId }
+                    showToast(context, "Could not save attachment to the offline queue: ${error.message}")
+                }
             }
         }
     }
@@ -3400,19 +3444,9 @@ fun ConversationScreen(
             file?.delete(); return
         }
         val voiceUri = Uri.fromFile(file)
-        val pendingVoice = MessageItem(
-            id = "local_upload_" + java.util.UUID.randomUUID(),
-            senderId = currentUserId, mediaType = "audio",
-            timestamp = System.currentTimeMillis(), uploadProgress = 0,
-            uploadUri = voiceUri.toString(), deleteLocalFileAfterUpload = true
-        )
-        pendingMediaMessages = pendingMediaMessages + pendingVoice
-        messageScrollScope.launch {
-            delay(120L)
-            val lastIndex = displayedMessages.lastIndex
-            if (lastIndex >= 0) messageListState.animateScrollToItem(lastIndex)
-        }
-        performChatMediaUpload(pendingVoice)
+        // Route voice recordings through the same durable Room outbox as other media.
+        // The cache copy is removed only after the app-private outbox copy is saved.
+        queueChatMedia(voiceUri, "audio", sourceFileToDelete = file)
     }
 
     val voicePermissionLauncher = rememberLauncherForActivityResult(
