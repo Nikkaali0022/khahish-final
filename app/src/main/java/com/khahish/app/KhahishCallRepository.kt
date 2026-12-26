@@ -272,9 +272,11 @@ class KhahishCallRepository(
             val names = call.participantNames.toMutableMap()
             fresh.forEach { names[it.first] = it.second.ifBlank { "Khahish User" } }
             val now = System.currentTimeMillis()
+            val freshUids = fresh.map { it.first }
             transaction.update(reference, mapOf(
-                "participants" to FieldValue.arrayUnion(*fresh.map { it.first }.toTypedArray()),
-                "pendingUids" to FieldValue.arrayUnion(*fresh.map { it.first }.toTypedArray()),
+                "participants" to (call.participants + freshUids),
+                "pendingUids" to (call.pendingUids + freshUids),
+                "acceptedUids" to call.acceptedUids,
                 "participantNames" to names,
                 "updatedAt" to now
             ))
