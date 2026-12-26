@@ -150,10 +150,11 @@ class KhahishCallRepository(
 
     /** Called by the callee only when the incoming-call UI is actually presented. */
     fun markCalleeRinging(callId: String, onError: (String) -> Unit = {}) {
+        val now = System.currentTimeMillis()
         calls.document(callId).update(
             mapOf(
-                "calleeRingingAt" to System.currentTimeMillis(),
-                "updatedAt" to System.currentTimeMillis()
+                "calleeRingingAt" to now,
+                "updatedAt" to now
             )
         ).addOnFailureListener { error ->
             onError(error.message ?: "Unable to update ringing status.")
