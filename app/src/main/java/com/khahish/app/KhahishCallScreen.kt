@@ -15,6 +15,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -50,6 +54,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.delay
 import io.agora.rtc2.video.VideoCanvas
 
@@ -78,6 +83,10 @@ fun KhahishCallScreen(
     var selectedAudioRoute by remember(call.id) { mutableStateOf(if (call.isVideo) "speaker" else "earpiece") }
     var audioRouteMenuExpanded by remember(call.id) { mutableStateOf(false) }
     var callOptionsExpanded by remember(call.id) { mutableStateOf(false) }
+    var showAddCallDialog by remember(call.id) { mutableStateOf(false) }
+    var availableCallContacts by remember(call.id) { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var selectedCallContacts by remember(call.id) { mutableStateOf(emptySet<String>()) }
+    var addingCallParticipants by remember(call.id) { mutableStateOf(false) }
     var credentials by remember(call.id) { mutableStateOf<AgoraRtcCredentials?>(null) }
     var session by remember(call.id) { mutableStateOf<KhahishAgoraSession?>(null) }
     var connectionStarted by remember(call.id) { mutableStateOf(false) }
@@ -336,6 +345,40 @@ fun KhahishCallScreen(
                         callOptionsExpanded = false
                         audioRouteMenuExpanded = true
                     })
+                    if (isJoined && !call.isVideo && currentCall.participants.size < 6) {
+                        DropdownMenuItem(
+                            text = { Text("Add people") },
+                            leadingIcon = { Icon(Icons.Default.PersonAdd, null) },
+                            onClick = {
+                                callOptionsExpanded = false
+                                val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                                if (uid.isBlank()) {
+                                    errorText = "Please sign in again."
+                                } else {
+                                    FirebaseFirestore.getInstance().collection("chats")
+                                        .whereArrayContains("members", uid)
+                                        .get()
+                                        .addOnSuccessListener { snapshot ->
+                                            availableCallContacts = snapshot.documents.mapNotNull { document ->
+                                                if (document.getBoolean("isGroup") == true) return@mapNotNull null
+                                                val members = (document.get("members") as? List<*>)?.filterIsInstance<String>().orEmpty()
+                                                if (members.size != 2 || uid !in members) return@mapNotNull null
+                                                val peerUid = members.firstOrNull { it != uid } ?: return@mapNotNull null
+                                                if (peerUid in currentCall.participants) return@mapNotNull null
+                                                val names = document.get("memberNames") as? Map<*, *>
+                                                val name = names?.get(peerUid) as? String ?: "Khahish User"
+                                                peerUid to name
+                                            }.distinctBy { it.first }.sortedBy { it.second.lowercase() }
+                                            selectedCallContacts = emptySet()
+                                            showAddCallDialog = true
+                                        }
+                                        .addOnFailureListener { error ->
+                                            errorText = error.message ?: "Unable to load your contacts."
+                                        }
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -661,6 +704,90 @@ fun KhahishCallScreen(
                 modifier = Modifier.align(Alignment.End)
             ) { Text("End call", color = colors.error) }
         }
+    }
+
+    if (showAddCallDialog) {
+        val maximumNewPeople = (6 - currentCall.participants.size).coerceAtLeast(0)
+        AlertDialog(
+            onDismissRequest = {
+                if (!addingCallParticipants) showAddCallDialog = false
+            },
+            title = { Text("Add people to call") },
+            text = {
+                Column {
+                    Text(
+                        "Choose up to $maximumNewPeople more people. A call can have 6 participants total.",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (availableCallContacts.isEmpty()) {
+                        Text("No additional contacts found. Start a private chat with someone first.")
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                            items(availableCallContacts, key = { it.first }) { contact ->
+                                val selected = contact.first in selectedCallContacts
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        selectedCallContacts = if (selected) {
+                                            selectedCallContacts - contact.first
+                                        } else if (selectedCallContacts.size < maximumNewPeople) {
+                                            selectedCallContacts + contact.first
+                                        } else {
+                                            errorText = "A group call can have only 6 people total."
+                                            selectedCallContacts
+                                        }
+                                    }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = selected,
+                                        onCheckedChange = { checked ->
+                                            selectedCallContacts = if (checked) {
+                                                if (selectedCallContacts.size < maximumNewPeople) selectedCallContacts + contact.first
+                                                else selectedCallContacts
+                                            } else selectedCallContacts - contact.first
+                                        }
+                                    )
+                                    Text(contact.second, color = colors.onSurface)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selectedCallContacts.isNotEmpty() && !addingCallParticipants,
+                    onClick = {
+                        addingCallParticipants = true
+                        val selected = availableCallContacts.filter { it.first in selectedCallContacts }
+                        repository.addParticipants(
+                            callId = call.id,
+                            newParticipants = selected,
+                            onSuccess = {
+                                addingCallParticipants = false
+                                showAddCallDialog = false
+                                selectedCallContacts = emptySet()
+                            },
+                            onError = { message ->
+                                addingCallParticipants = false
+                                errorText = message
+                            }
+                        )
+                    }
+                ) {
+                    if (addingCallParticipants) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Add to call")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !addingCallParticipants,
+                    onClick = { showAddCallDialog = false }
+                ) { Text("Cancel") }
+            }
+        )
     }
 
 }
