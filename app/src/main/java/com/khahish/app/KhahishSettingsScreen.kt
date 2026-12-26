@@ -92,6 +92,8 @@ fun KhahishSettingsScreen(
     var messageReceivedSound by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.MESSAGE_RECEIVED)) }
     var voiceEventSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.VOICE_START)) }
     var callEventSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.CALL_CONNECTED)) }
+    var receiptEventSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.MESSAGE_DELIVERED)) }
+    var groupCallSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.GROUP_CALL_JOIN)) }
     var showStorage by remember { mutableStateOf(false) }
     var showSupport by remember { mutableStateOf(false) }
     var adminTapCount by remember { mutableStateOf(0) }
@@ -550,6 +552,16 @@ fun KhahishSettingsScreen(
                     listOf(KhahishSoundEffects.CALL_CONNECTED, KhahishSoundEffects.CALL_ENDED, KhahishSoundEffects.CALL_REJECTED, KhahishSoundEffects.CALL_MISSED).forEach { event ->
                         KhahishSoundEffects.setEnabled(context, event, it)
                     }
+                }
+                KhahishSettingsSwitch("Delivery & read sounds", "A soft tone when your messages are delivered or read", receiptEventSounds) {
+                    receiptEventSounds = it
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.MESSAGE_DELIVERED, it)
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.MESSAGE_READ, it)
+                }
+                KhahishSettingsSwitch("Group call participant sounds", "Subtle tones when people join or leave a group call", groupCallSounds) {
+                    groupCallSounds = it
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.GROUP_CALL_JOIN, it)
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.GROUP_CALL_LEAVE, it)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { KhahishSoundEffects.preview(context, KhahishSoundEffects.MESSAGE_SENT) }) { Text("Preview message sound") }
