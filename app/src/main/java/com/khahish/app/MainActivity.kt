@@ -477,6 +477,7 @@ fun KhahishApp() {
     var showNewGroup by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<KhahishCall?>(null) }
     var incomingCall by remember { mutableStateOf(false) }
+    var callMinimized by remember { mutableStateOf(false) }
     var autoAcceptIncoming by remember { mutableStateOf(false) }
     val latestActiveCall by rememberUpdatedState(activeCall)
 
@@ -822,18 +823,13 @@ fun KhahishApp() {
                         Spacer(Modifier.height(18.dp))
                         TextButton(onClick = { auth.signOut(); currentUser = null }) { Text("Sign out") }
                     }
-                } else if (activeCall != null) {
-                    KhahishCallScreen(
-                        call = activeCall!!,
-                        isIncoming = incomingCall,
-                        autoAcceptIncoming = autoAcceptIncoming,
-                        onExit = {
-                            activeCall = null
-                            incomingCall = false
-                            autoAcceptIncoming = false
-                        }
-                    )
-                } else if (showNotifications) {
+                } else {
+                    Box(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier.fillMaxSize().padding(top = if (callMinimized) 56.dp else 0.dp)
+                        ) {
+                            if (activeCall == null || callMinimized) {
+                                if (showNotifications) {
                     KhahishNotificationsScreen(
                         uid = user.uid,
                         onBack = { showNotifications = false }
@@ -1095,12 +1091,52 @@ fun KhahishApp() {
                             }
                         }
                     }
+                        if (activeCall != null) {
+                            KhahishCallScreen(
+                                call = activeCall!!,
+                                isIncoming = incomingCall,
+                                autoAcceptIncoming = autoAcceptIncoming,
+                                isMinimized = callMinimized,
+                                onMinimize = { callMinimized = true },
+                                onExit = {
+                                    activeCall = null
+                                    callMinimized = false
+                                    incomingCall = false
+                                    autoAcceptIncoming = false
+                                }
+                            )
+                        }
+                        if (activeCall != null && callMinimized) {
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .clickable { callMinimized = false },
+                                color = Color(0xFF18A889),
+                                shadowElevation = 4.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Tap to return to call", modifier = Modifier.weight(1f),
+                                        color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                    Icon(Icons.Default.Call, contentDescription = "Return to call", tint = Color.White)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
         }
     }
 }
+
+}
+}
+}
+
 
 private fun khahishTypography(fontName: String): Typography {
     val base = Typography()

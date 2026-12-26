@@ -721,169 +721,165 @@ fun KhahishUpdatesScreen(
         }
     }
 
-    Column(
-        modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)
+    Box(
+        modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Updates", color = MaterialTheme.colorScheme.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text("Stories disappear after 24 hours", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-            }
-            IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
-                Icon(Icons.Default.Search, "Search updates", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Box {
-                IconButton(onClick = { updatesMenu = true }) {
-                    Icon(Icons.Default.MoreVert, "Update options", tint = MaterialTheme.colorScheme.onSurface)
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Updates",
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 25.sp,
+                    fontWeight = FontWeight.Normal
+                )
+                IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
+                    Icon(Icons.Default.Search, "Search updates", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(27.dp))
                 }
-                DropdownMenu(expanded = updatesMenu, onDismissRequest = { updatesMenu = false }) {
+                Box {
+                    IconButton(onClick = { updatesMenu = true }) {
+                        Icon(Icons.Default.MoreVert, "Update options", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(25.dp))
+                    }
+                    DropdownMenu(expanded = updatesMenu, onDismissRequest = { updatesMenu = false }) {
+                        listOf("close_friends" to "Close Friends", "my_contacts" to "My Contacts", "my_friends" to "My Friends", "only_share_with" to "Only share with").forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(if (storyAudience == value) "✓ $label" else label) },
+                                leadingIcon = { Icon(Icons.Default.Lock, null) },
+                                onClick = { storyAudience = value; updatesMenu = false; if (value == "only_share_with") openOnlyShareWith() }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Status Privacy") },
+                            leadingIcon = { Icon(Icons.Default.People, null) },
+                            onClick = { audienceMenu = true; updatesMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Manage Close Friends") },
+                            leadingIcon = { Icon(Icons.Default.People, null) },
+                            onClick = { updatesMenu = false; openAudienceList("closeFriends") }
+                        )
+                    }
+                }
+            }
+
+            if (showSearch) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Search people or updates") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) }
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+
+            val ownStories = stories.filter { it.ownerUid == currentUid }
+            val recentStories = stories.filter { it.ownerUid != currentUid }.filter { story ->
+                searchQuery.isBlank() || story.ownerName.contains(searchQuery, true) || story.text.contains(searchQuery, true)
+            }
+            val recentGroups = recentStories.groupBy { it.ownerUid }.values
+                .map { group -> group.sortedByDescending { story -> story.createdAt } }
+                .sortedByDescending { it.firstOrNull()?.createdAt ?: 0L }
+
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Status", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { audienceMenu = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Lock, "Status privacy", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
+                }
+                DropdownMenu(expanded = audienceMenu, onDismissRequest = { audienceMenu = false }) {
                     listOf("close_friends" to "Close Friends", "my_contacts" to "My Contacts", "my_friends" to "My Friends", "only_share_with" to "Only share with").forEach { (value, label) ->
                         DropdownMenuItem(
                             text = { Text(if (storyAudience == value) "✓ $label" else label) },
-                            leadingIcon = { Icon(Icons.Default.Lock, null) },
-                            onClick = { storyAudience = value; updatesMenu = false; if (value == "only_share_with") openOnlyShareWith() }
+                            onClick = { storyAudience = value; audienceMenu = false; if (value == "only_share_with") openOnlyShareWith() }
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text("Status Privacy") },
-                        leadingIcon = { Icon(Icons.Default.People, null) },
-                        onClick = { audienceMenu = true; updatesMenu = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Manage Close Friends") },
-                        leadingIcon = { Icon(Icons.Default.People, null) },
-                        onClick = { updatesMenu = false; openAudienceList("closeFriends") }
-                    )
                 }
             }
-        }
-        if (showSearch) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("Search people or updates") },
-                leadingIcon = { Icon(Icons.Default.Search, null) }
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Status privacy: " + when (storyAudience) {
-                    "close_friends" -> "Close Friends"
-                    "my_contacts" -> "My Contacts"
-                    "my_friends" -> "My Friends"
-                    "only_share_with" -> "Only share with"
-                    else -> "My Friends"
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = { audienceMenu = true }) {
-                Icon(Icons.Default.People, null, tint = Green)
-                Text("Change", color = Green)
-            }
-            DropdownMenu(expanded = audienceMenu, onDismissRequest = { audienceMenu = false }) {
-                listOf("close_friends" to "Close Friends", "my_contacts" to "My Contacts", "my_friends" to "My Friends", "only_share_with" to "Only share with").forEach { (value, label) ->
-                    DropdownMenuItem(text = { Text(label) }, onClick = { storyAudience = value; audienceMenu = false; if (value == "only_share_with") openOnlyShareWith() })
-                }
-            }
-        }
-        if (uploading) {
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green)
-            Text("Uploading story…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-        }
-        Spacer(Modifier.height(14.dp))
-        val ownStories = stories.filter { it.ownerUid == currentUid }
-        val recentStories = stories.filter { it.ownerUid != currentUid }.filter { story ->
-            searchQuery.isBlank() || story.ownerName.contains(searchQuery, true) || story.text.contains(searchQuery, true)
-        }
-        val recentGroups = recentStories.groupBy { it.ownerUid }.values
-            .map { it.sortedByDescending { story -> story.createdAt } }
-            .sortedByDescending { it.firstOrNull()?.createdAt ?: 0L }
-        Card(
-            Modifier.fillMaxWidth().clickable { if (ownStories.isEmpty()) showStoryChooser = true else openStoryViewer(currentUid) },
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(16.dp)
-        ) {
+
             Row(
-                Modifier.fillMaxWidth().padding(12.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .clickable { if (ownStories.isEmpty()) showStoryChooser = true else openStoryViewer(currentUid) }
+                    .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    Modifier.size(58.dp)
+                    Modifier.size(62.dp)
                         .border(2.dp, if (ownStories.isEmpty()) MaterialTheme.colorScheme.outline else Green, CircleShape)
-                        .padding(3.dp)
-                        .clip(CircleShape)
+                        .padding(3.dp).clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     if (currentPhotoUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = currentPhotoUrl,
-                            contentDescription = "My profile picture",
-                            modifier = Modifier.fillMaxSize().clip(CircleShape)
-                        )
+                        AsyncImage(model = currentPhotoUrl, contentDescription = "My profile picture", modifier = Modifier.fillMaxSize().clip(CircleShape))
                     } else {
                         Text(currentName.take(1).uppercase(Locale.getDefault()), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                     }
-                    Box(
-                        Modifier.align(Alignment.BottomEnd).size(21.dp).background(Green, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(15.dp)) }
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("My status", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                    Text("My status", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Text(
-                        if (ownStories.isEmpty()) "Tap to add a status" else "Updated ${relativeStoryTime(ownStories.maxByOrNull { it.createdAt }?.createdAt ?: 0L)}",
+                        if (ownStories.isEmpty()) "Tap to add a status" else relativeStoryTime(ownStories.maxByOrNull { it.createdAt }?.createdAt ?: 0L),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp
+                        fontSize = 13.sp
                     )
                 }
-                Box(Modifier.size(42.dp).clip(CircleShape).background(Green).clickable { showStoryChooser = true }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Add, "Add story", tint = Color.White, modifier = Modifier.size(23.dp))
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Text("Recent updates", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Spacer(Modifier.height(8.dp))
+
+            if (uploading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = Green)
+                Text("Uploading status…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            }
+
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Green)
                 }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text("Recent updates", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        Spacer(Modifier.height(8.dp))
-        when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Green)
-            }
-            recentStories.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.size(64.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Add, null, tint = Green, modifier = Modifier.size(32.dp))
+                recentStories.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("No recent updates", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                        Text("Your friends' new statuses will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text("No updates yet", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
-                    Text("Share a photo, video, text or voice story.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
-            }
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(recentGroups, key = { group -> group.first().ownerUid }) { group ->
-                    val latest = group.first()
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { openStoryViewer(latest.ownerUid) },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        shape = RoundedCornerShape(18.dp)
-                    ) {
+                else -> LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    contentPadding = PaddingValues(bottom = 104.dp)
+                ) {
+                    items(recentGroups, key = { group -> group.first().ownerUid }) { group ->
+                        val latest = group.first()
                         Row(
-                            Modifier.fillMaxWidth().padding(14.dp),
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .clickable { openStoryViewer(latest.ownerUid) }
+                                .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
-                                Modifier.size(54.dp).border(
+                                Modifier.size(62.dp).border(
                                     2.dp,
                                     if (group.all { it.id in viewedStoryIds }) MaterialTheme.colorScheme.outline else Green,
                                     CircleShape
-                                ).padding(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                                ).padding(3.dp).clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
                                 val photo = ownerPhotos[latest.ownerUid].orEmpty()
@@ -893,20 +889,43 @@ fun KhahishUpdatesScreen(
                                     Text(latest.ownerName.take(1).uppercase(Locale.getDefault()), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(latest.ownerName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "${group.size} stories · ${relativeStoryTime(latest.createdAt)}",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 11.sp
-                                )
+                                Text(latest.ownerName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1)
+                                Text(relativeStoryTime(latest.createdAt), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                             }
-                            Icon(Icons.Default.PlayCircle, "Open stories", tint = Green, modifier = Modifier.size(26.dp))
                         }
                     }
                 }
-            }        }
+            }
+        }
+
+        Column(
+            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                modifier = Modifier.size(54.dp).clickable { showTextDialog = true },
+                shape = RoundedCornerShape(17.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 5.dp
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.TextFields, "Write a text status", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(25.dp))
+                }
+            }
+            Surface(
+                modifier = Modifier.size(66.dp).clickable { showStoryChooser = true },
+                shape = RoundedCornerShape(20.dp),
+                color = Green,
+                shadowElevation = 7.dp
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Image, "Add photo or video status", tint = Color.White, modifier = Modifier.size(28.dp))
+                }
+            }
+        }
     }
 
     val viewerStories = stories.filter { it.ownerUid == viewerOwnerUid }.sortedBy { it.createdAt }
