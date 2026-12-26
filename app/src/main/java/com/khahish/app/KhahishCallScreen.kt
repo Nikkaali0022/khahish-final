@@ -102,10 +102,13 @@ fun KhahishCallScreen(
     var showBeautyFilters by remember(call.id) { mutableStateOf(false) }
     val latestSession by rememberUpdatedState(session)
     val networkTone = remember(call.id) { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70) }
+    val ringbackTone = remember(call.id) { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 65) }
+    var previousCallStatus by remember(call.id) { mutableStateOf(call.status) }
 
     DisposableEffect(networkTone) {
         onDispose {
             try { networkTone.stopTone(); networkTone.release() } catch (_: Exception) { }
+            try { ringbackTone.stopTone(); ringbackTone.release() } catch (_: Exception) { }
         }
     }
 
@@ -117,6 +120,17 @@ fun KhahishCallScreen(
             }
         } else {
             networkTone.stopTone()
+        }
+    }
+
+    LaunchedEffect(call.id, isIncoming, currentCall.status) {
+        if (!isIncoming && currentCall.status == "ringing") {
+            while (currentCall.status == "ringing") {
+                ringbackTone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1_700)
+                delay(4_000L)
+            }
+        } else {
+            ringbackTone.stopTone()
         }
     }
 
@@ -242,6 +256,15 @@ fun KhahishCallScreen(
         val registration = repository.listenToCall(call.id) { updated ->
             if (updated != null) {
                 currentCall = updated
+                if (updated.status != previousCallStatus) {
+                    when (updated.status) {
+                        "accepted" -> KhahishSoundEffects.play(context, KhahishSoundEffects.CALL_CONNECTED)
+                        "rejected" -> KhahishSoundEffects.play(context, KhahishSoundEffects.CALL_REJECTED)
+                        "ended" -> KhahishSoundEffects.play(context, KhahishSoundEffects.CALL_ENDED)
+                        "missed" -> KhahishSoundEffects.play(context, KhahishSoundEffects.CALL_MISSED)
+                    }
+                    previousCallStatus = updated.status
+                }
                 when (updated.status) {
                     "accepted" -> {
                         KhahishMessagingService.cancelIncomingCallNotification(context, call.id)
