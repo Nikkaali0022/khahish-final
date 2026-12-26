@@ -3222,7 +3222,6 @@ fun ConversationScreen(
                 }
             } catch (error: Exception) {
                 localFile?.delete()
-                sourceFileToDelete?.delete()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     pendingMediaMessages = pendingMediaMessages.filterNot { it.id == queueId }
                     showToast(context, "Could not save attachment to the offline queue: ${error.message}")
