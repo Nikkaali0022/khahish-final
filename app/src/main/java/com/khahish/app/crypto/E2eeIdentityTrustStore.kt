@@ -85,6 +85,32 @@ class E2eeIdentityTrustStore(
         }
     }
 
+
+    /**
+     * Revoke a locally pinned device after the user explicitly confirms the
+     * action. The expected fingerprint prevents a stale device-details screen
+     * from revoking a newer identity that was verified in the meantime.
+     *
+     * This removes only this app installation's local trust pin. It does not
+     * remotely delete/revoke the device or erase any Olm sessions.
+     */
+    @Synchronized
+    fun revokePinAfterExplicitConfirmation(
+        ownerUid: String,
+        deviceId: String,
+        expectedFingerprint: String
+    ) {
+        requireSignedInUser()
+        validateIdentity(ownerUid, deviceId, expectedFingerprint)
+        val key = storageKey(ownerUid, deviceId)
+        check(preferences.getString(key, null) == expectedFingerprint) {
+            "Pinned identity changed before revocation; refresh device details"
+        }
+        check(preferences.edit().remove(key).commit()) {
+            "Could not revoke local E2EE trust pin"
+        }
+    }
+
     private fun requireSignedInUser() {
         check(!auth.currentUser?.uid.isNullOrBlank()) {
             "Sign in before making an E2EE identity trust decision"
