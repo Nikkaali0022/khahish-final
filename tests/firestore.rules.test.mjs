@@ -514,6 +514,8 @@ test("call records are visible only to participants and support incoming-call qu
     callerName: "Alice",
     calleeName: "Bob",
     participants: ["alice", "bob"],
+    pendingUids: ["bob"],
+    acceptedUids: [],
     channelName: "khahish_test",
     callType: "voice",
     status: "ringing",
@@ -544,7 +546,9 @@ test("call records are visible only to participants and support incoming-call qu
   await assertSucceeds(updateDoc(doc(db("bob"), "calls/call1"), {
     status: "accepted",
     updatedAt: acceptedAt,
-    acceptedAt
+    acceptedAt,
+    pendingUids: [],
+    acceptedUids: ["bob"]
   }));
   await assertFails(updateDoc(doc(db("alice"), "calls/call1"), {
     status: "accepted",
@@ -560,6 +564,67 @@ test("call records are visible only to participants and support incoming-call qu
   await assertFails(updateDoc(doc(db("carol"), "calls/call1"), {
     status: "ended",
     updatedAt: Date.now()
+  }));
+});
+
+test("group calls allow invitations and acceptance up to six total participants", async () => {
+  const base = {
+    callerUid: "alice",
+    calleeUid: "bob",
+    callerName: "Alice",
+    calleeName: "Bob",
+    participants: ["alice", "bob"],
+    pendingUids: ["bob"],
+    acceptedUids: [],
+    participantNames: { alice: "Alice", bob: "Bob" },
+    channelName: "khahish_group_test",
+    callType: "voice",
+    status: "ringing",
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+  await seed("calls/group-call", base);
+
+  const acceptedAt = Date.now();
+  await assertSucceeds(updateDoc(doc(db("bob"), "calls/group-call"), {
+    status: "accepted",
+    updatedAt: acceptedAt,
+    acceptedAt,
+    pendingUids: [],
+    acceptedUids: ["bob"]
+  }));
+
+  const invitedAt = Date.now();
+  await assertSucceeds(updateDoc(doc(db("alice"), "calls/group-call"), {
+    participants: ["alice", "bob", "carol", "dave", "erin", "frank"],
+    pendingUids: ["carol", "dave", "erin", "frank"],
+    acceptedUids: ["bob"],
+    participantNames: {
+      alice: "Alice", bob: "Bob", carol: "Carol",
+      dave: "Dave", erin: "Erin", frank: "Frank"
+    },
+    updatedAt: invitedAt
+  }));
+  await assertSucceeds(getDoc(doc(db("carol"), "calls/group-call")));
+
+  await assertFails(updateDoc(doc(db("alice"), "calls/group-call"), {
+    participants: ["alice", "bob", "carol", "dave", "erin", "frank", "grace"],
+    pendingUids: ["carol", "dave", "erin", "frank", "grace"],
+    acceptedUids: ["bob"],
+    participantNames: {
+      alice: "Alice", bob: "Bob", carol: "Carol",
+      dave: "Dave", erin: "Erin", frank: "Frank", grace: "Grace"
+    },
+    updatedAt: Date.now()
+  }));
+
+  const carolAcceptedAt = Date.now();
+  await assertSucceeds(updateDoc(doc(db("carol"), "calls/group-call"), {
+    status: "accepted",
+    updatedAt: carolAcceptedAt,
+    acceptedAt,
+    pendingUids: ["dave", "erin", "frank"],
+    acceptedUids: ["bob", "carol"]
   }));
 });
 
