@@ -7,6 +7,7 @@ on:
       - main
       - feature/agora-calling
       - feature/offline-first-media-save
+      - fix/photo-send-crash
     paths:
       - '**.kt'
       - '**.kts'
