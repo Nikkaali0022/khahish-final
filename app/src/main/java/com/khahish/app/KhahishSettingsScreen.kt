@@ -53,7 +53,11 @@ fun KhahishSettingsScreen(
     onSlideTransitionsChanged: (Boolean) -> Unit,
     onOneHandedChanged: (Boolean) -> Unit,
     themeMode: String,
-    onThemeModeChanged: (String) -> Unit
+    onThemeModeChanged: (String) -> Unit,
+    selectedFont: String,
+    fontScale: Float,
+    onFontChanged: (String) -> Unit,
+    onFontScaleChanged: (Float) -> Unit
 ) {
     val context = LocalContext.current
     val auth = remember { FirebaseAuth.getInstance() }
@@ -438,6 +442,36 @@ fun KhahishSettingsScreen(
                 DropdownMenuItem(text = { Text("Glass") }, onClick = {
                     onThemeModeChanged("glass"); themeMenuExpanded = false
                 })
+            }
+            var fontMenuExpanded by remember { mutableStateOf(false) }
+            KhahishSettingsItem(
+                Icons.Default.TextFields,
+                "App font style",
+                selectedFont
+            ) { fontMenuExpanded = true }
+            DropdownMenu(expanded = fontMenuExpanded, onDismissRequest = { fontMenuExpanded = false }) {
+                KhahishFontOptions.names.forEach { fontName ->
+                    DropdownMenuItem(
+                        text = { Text(fontName, fontFamily = KhahishFontOptions.family(fontName)) },
+                        onClick = {
+                            onFontChanged(fontName)
+                            fontMenuExpanded = false
+                        }
+                    )
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("App font size", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                    Text("${(fontScale * 100).toInt()}%", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = fontScale,
+                    onValueChange = onFontScaleChanged,
+                    valueRange = 0.8f..1.5f,
+                    steps = 6
+                )
+                Text("Changes text size throughout Khahish.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             }
             KhahishSettingsItem(Icons.Default.Tune, "Animations and transitions", "Smooth movement and slide effects") {
                 showAppearance = !showAppearance
