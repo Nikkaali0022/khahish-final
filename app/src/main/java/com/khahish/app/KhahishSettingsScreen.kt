@@ -88,6 +88,10 @@ fun KhahishSettingsScreen(
     var callVibration by remember { mutableStateOf(KhahishAlertSettings.callVibrationEnabled(context)) }
     var voiceRecordingHaptics by remember { mutableStateOf(alertPrefs.getBoolean(KhahishAlertSettings.VOICE_HAPTICS, true)) }
     var uiTapHaptics by remember { mutableStateOf(alertPrefs.getBoolean(KhahishAlertSettings.UI_HAPTICS, true)) }
+    var messageSentSound by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.MESSAGE_SENT)) }
+    var messageReceivedSound by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.MESSAGE_RECEIVED)) }
+    var voiceEventSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.VOICE_START)) }
+    var callEventSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.CALL_CONNECTED)) }
     var showStorage by remember { mutableStateOf(false) }
     var showSupport by remember { mutableStateOf(false) }
     var adminTapCount by remember { mutableStateOf(0) }
@@ -527,6 +531,29 @@ fun KhahishSettingsScreen(
                 KhahishSettingsSwitch("Tab & button haptics", "A soft touch vibration when switching tabs or tapping main actions", uiTapHaptics) {
                     uiTapHaptics = it
                     alertPrefs.edit().putBoolean(KhahishAlertSettings.UI_HAPTICS, it).apply()
+                }
+                KhahishSettingsSwitch("Message send sound", "Play a soft tone when your message is queued", messageSentSound) {
+                    messageSentSound = it
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.MESSAGE_SENT, it)
+                }
+                KhahishSettingsSwitch("Message receive sound", "Play a soft tone for new messages while chat is open", messageReceivedSound) {
+                    messageReceivedSound = it
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.MESSAGE_RECEIVED, it)
+                }
+                KhahishSettingsSwitch("Voice recording sounds", "Feedback when recording starts and a voice message is sent", voiceEventSounds) {
+                    voiceEventSounds = it
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.VOICE_START, it)
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.VOICE_SEND, it)
+                }
+                KhahishSettingsSwitch("Call status sounds", "Connected, ended, rejected and missed call tones", callEventSounds) {
+                    callEventSounds = it
+                    listOf(KhahishSoundEffects.CALL_CONNECTED, KhahishSoundEffects.CALL_ENDED, KhahishSoundEffects.CALL_REJECTED, KhahishSoundEffects.CALL_MISSED).forEach { event ->
+                        KhahishSoundEffects.setEnabled(context, event, it)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { KhahishSoundEffects.preview(context, KhahishSoundEffects.MESSAGE_SENT) }) { Text("Preview message sound") }
+                    TextButton(onClick = { KhahishSoundEffects.preview(context, KhahishSoundEffects.CALL_CONNECTED) }) { Text("Preview call sound") }
                 }
                 Text(
                     "Phone Silent/Vibrate mode and Android notification permissions still control whether alerts can make sound or vibrate.",
