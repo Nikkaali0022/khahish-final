@@ -2,6 +2,8 @@ package com.khahish.app
 
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.ListenerRegistration
 import java.util.UUID
 
@@ -18,7 +20,11 @@ data class KhahishCall(
     val updatedAt: Long = 0L,
     val acceptedAt: Long = 0L,
     val endedAt: Long = 0L,
-    val calleeRingingAt: Long = 0L
+    val calleeRingingAt: Long = 0L,
+    val participants: List<String> = emptyList(),
+    val pendingUids: List<String> = emptyList(),
+    val acceptedUids: List<String> = emptyList(),
+    val participantNames: Map<String, String> = emptyMap()
 ) {
     val isVideo: Boolean get() = callType == "video"
 
@@ -36,7 +42,13 @@ data class KhahishCall(
             updatedAt = document.getLong("updatedAt") ?: 0L,
             acceptedAt = document.getLong("acceptedAt") ?: 0L,
             endedAt = document.getLong("endedAt") ?: 0L,
-            calleeRingingAt = document.getLong("calleeRingingAt") ?: 0L
+            calleeRingingAt = document.getLong("calleeRingingAt") ?: 0L,
+            participants = (document.get("participants") as? List<*>)?.filterIsInstance<String>().orEmpty(),
+            pendingUids = (document.get("pendingUids") as? List<*>)?.filterIsInstance<String>().orEmpty(),
+            acceptedUids = (document.get("acceptedUids") as? List<*>)?.filterIsInstance<String>().orEmpty(),
+            participantNames = (document.get("participantNames") as? Map<*, *>)?.mapNotNull { (key, value) ->
+                if (key is String && value is String) key to value else null
+            }?.toMap().orEmpty()
         )
     }
 }
@@ -88,6 +100,12 @@ class KhahishCallRepository(
                 "callerName" to call.callerName,
                 "calleeName" to call.calleeName,
                 "participants" to listOf(call.callerUid, call.calleeUid),
+                "pendingUids" to listOf(call.calleeUid),
+                "acceptedUids" to emptyList<String>(),
+                "participantNames" to mapOf(
+                    call.callerUid to call.callerName,
+                    call.calleeUid to call.calleeName
+                ),
                 "channelName" to call.channelName,
                 "callType" to call.callType,
                 "status" to call.status,
@@ -118,7 +136,7 @@ class KhahishCallRepository(
         uid: String,
         onIncoming: (KhahishCall?) -> Unit
     ): ListenerRegistration = calls
-        .whereEqualTo("calleeUid", uid)
+        .whereArrayContains("participants", uid)
         .addSnapshotListener { snapshot, error ->
             if (error != null) {
                 onIncoming(null)
@@ -126,7 +144,9 @@ class KhahishCallRepository(
             }
             val incoming = snapshot?.documents
                 ?.map(KhahishCall::from)
-                ?.filter { it.status == "ringing" }
+                ?.filter {
+                    uid in it.pendingUids && (it.status == "ringing" || it.status == "accepted")
+                }
                 ?.maxByOrNull { it.createdAt }
             onIncoming(incoming)
         }
@@ -162,11 +182,100 @@ class KhahishCallRepository(
     }
 
     fun acceptCall(callId: String, onError: (String) -> Unit = {}) {
-        updateStatus(callId, "accepted", onError)
+        val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+        if (uid.isBlank()) {
+            onError("Please sign in again before answering.")
+            return
+        }
+        val reference = calls.document(callId)
+        db.runTransaction { transaction ->
+            val snapshot = transaction.get(reference)
+            val call = KhahishCall.from(snapshot)
+            if (uid !in call.pendingUids || uid !in call.participants) {
+                throw IllegalStateException("This call invitation is no longer active.")
+            }
+            val now = System.currentTimeMillis()
+            val acceptedAt = call.acceptedAt.takeIf { it > 0L } ?: now
+            transaction.update(reference, mapOf(
+                "status" to "accepted",
+                "pendingUids" to FieldValue.arrayRemove(uid),
+                "acceptedUids" to FieldValue.arrayUnion(uid),
+                "acceptedAt" to acceptedAt,
+                "updatedAt" to now
+            ))
+        }.addOnFailureListener { error ->
+            onError(error.message ?: "Unable to answer the call.")
+        }
     }
 
     fun rejectCall(callId: String, onError: (String) -> Unit = {}) {
-        updateStatus(callId, "rejected", onError)
+        val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+        if (uid.isBlank()) {
+            onError("Please sign in again before declining.")
+            return
+        }
+        val reference = calls.document(callId)
+        db.runTransaction { transaction ->
+            val snapshot = transaction.get(reference)
+            val call = KhahishCall.from(snapshot)
+            if (uid !in call.pendingUids || uid !in call.participants) {
+                throw IllegalStateException("This call invitation is no longer active.")
+            }
+            val now = System.currentTimeMillis()
+            val updates = mutableMapOf<String, Any>(
+                "pendingUids" to FieldValue.arrayRemove(uid),
+                "updatedAt" to now
+            )
+            if (call.status == "ringing" && call.pendingUids.size == 1) {
+                updates["status"] = "rejected"
+            }
+            transaction.update(reference, updates)
+        }.addOnFailureListener { error ->
+            onError(error.message ?: "Unable to decline the call.")
+        }
+    }
+
+    fun addParticipants(
+        callId: String,
+        newParticipants: List<Pair<String, String>>,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+        val additions = newParticipants
+            .filter { it.first.isNotBlank() && it.first != uid }
+            .distinctBy { it.first }
+        if (uid.isBlank() || additions.isEmpty()) {
+            onError("Select at least one contact to add.")
+            return
+        }
+        val reference = calls.document(callId)
+        db.runTransaction { transaction ->
+            val snapshot = transaction.get(reference)
+            val call = KhahishCall.from(snapshot)
+            if (uid !in call.participants || call.status !in listOf("ringing", "accepted")) {
+                throw IllegalStateException("Only active call participants can add people.")
+            }
+            val fresh = additions.filter { it.first !in call.participants }
+            if (fresh.isEmpty()) throw IllegalStateException("Those contacts are already in this call.")
+            if (call.participants.size + fresh.size > 6) {
+                throw IllegalStateException("A group call can have up to 6 people, including you.")
+            }
+            val names = call.participantNames.toMutableMap()
+            fresh.forEach { names[it.first] = it.second.ifBlank { "Khahish User" } }
+            val now = System.currentTimeMillis()
+            transaction.update(reference, mapOf(
+                "participants" to FieldValue.arrayUnion(*fresh.map { it.first }.toTypedArray()),
+                "pendingUids" to FieldValue.arrayUnion(*fresh.map { it.first }.toTypedArray()),
+                "participantNames" to names,
+                "updatedAt" to now
+            ))
+        }.addOnSuccessListener {
+            KhahishPushClient.notifyIncomingCall(callId)
+            onSuccess()
+        }.addOnFailureListener { error ->
+            onError(error.message ?: "Unable to add participants.")
+        }
     }
 
     fun endCall(callId: String, onError: (String) -> Unit = {}) {
