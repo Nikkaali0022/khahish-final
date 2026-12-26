@@ -3192,7 +3192,12 @@ fun ConversationScreen(
                 val suffix = uri.lastPathSegment?.substringAfterLast('.', "")
                     ?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
                 localFile = File(directory, "$queueId.$suffix")
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                val sourceStream = if (uri.scheme == "file") {
+                    uri.path?.let { File(it).inputStream() }
+                } else {
+                    context.contentResolver.openInputStream(uri)
+                }
+                sourceStream?.use { input ->
                     localFile.outputStream().use { output -> input.copyTo(output) }
                 } ?: error("Selected attachment is no longer accessible")
                 if (!localFile.exists() || localFile.length() == 0L) {
