@@ -74,6 +74,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.window.Dialog
@@ -444,6 +446,12 @@ fun KhahishApp() {
     var themeMode by remember {
         mutableStateOf(uiPreferences.getString("theme_mode", "system") ?: "system")
     }
+    var selectedFont by remember {
+        mutableStateOf(uiPreferences.getString("font_family", "Default") ?: "Default")
+    }
+    var appFontScale by remember {
+        mutableFloatStateOf(uiPreferences.getFloat("font_scale", 1f).coerceIn(0.8f, 1.5f))
+    }
     val systemDark = isSystemInDarkTheme()
     val isGlassTheme = themeMode == "glass"
     val useDarkTheme = when (themeMode) {
@@ -739,7 +747,10 @@ fun KhahishApp() {
             onSurfaceVariant = Muted,
             outlineVariant = Color(0xFFD8E5E0)
         )
+    ,
+        typography = Typography(defaultFontFamily = KhahishFontOptions.family(selectedFont))
     ) {
+        CompositionLocalProvider(LocalDensity provides LocalDensity.current.copy(fontScale = appFontScale)) {
         SideEffect {
             val activityWindow = (appContext as? Activity)?.window
             activityWindow?.let { systemWindow ->
@@ -1069,6 +1080,16 @@ fun KhahishApp() {
                                     onThemeModeChanged = {
                                         themeMode = it
                                         uiPreferences.edit().putString("theme_mode", it).apply()
+                                    },
+                                    selectedFont = selectedFont,
+                                    fontScale = appFontScale,
+                                    onFontChanged = {
+                                        selectedFont = it
+                                        uiPreferences.edit().putString("font_family", it).apply()
+                                    },
+                                    onFontScaleChanged = {
+                                        appFontScale = it.coerceIn(0.8f, 1.5f)
+                                        uiPreferences.edit().putFloat("font_scale", appFontScale).apply()
                                     }
                                 )
                             }
@@ -1076,6 +1097,7 @@ fun KhahishApp() {
                     }
                 }
             }
+        }
         }
     }
 }
