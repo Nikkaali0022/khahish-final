@@ -795,6 +795,8 @@ service cloud.firestore {
     // -----------------------------------------------------
 
     match /calls/{callId} {
+      // A call starts as a two-person invitation. It can grow to at most six
+      // participants while preserving per-user pending/accepted state.
       allow create: if signedIn()
         && request.resource.data.callerUid == request.auth.uid
         && request.resource.data.calleeUid is string
@@ -805,6 +807,11 @@ service cloud.firestore {
         && request.resource.data.participants.size() == 2
         && request.auth.uid in request.resource.data.participants
         && request.resource.data.calleeUid in request.resource.data.participants
+        && request.resource.data.pendingUids is list
+        && request.resource.data.pendingUids.size() == 1
+        && request.resource.data.calleeUid in request.resource.data.pendingUids
+        && request.resource.data.acceptedUids is list
+        && request.resource.data.acceptedUids.size() == 0
         && request.resource.data.channelName is string
         && request.resource.data.callType in ['voice', 'video']
         && request.resource.data.status == 'ringing'
@@ -812,67 +819,25 @@ service cloud.firestore {
         && request.resource.data.updatedAt is int;
 
       allow get: if signedIn()
-        && (
-          resource.data.callerUid == request.auth.uid
-          || resource.data.calleeUid == request.auth.uid
-        );
+        && request.auth.uid in resource.data.participants;
 
       allow list: if signedIn()
-        && (
-          request.auth.uid in resource.data.participants
-          || resource.data.callerUid == request.auth.uid
-          || resource.data.calleeUid == request.auth.uid
-        );
+        && request.auth.uid in resource.data.participants;
 
       allow update: if signedIn()
         && request.resource.data.callerUid == resource.data.callerUid
         && request.resource.data.calleeUid == resource.data.calleeUid
-        && request.resource.data.participants == resource.data.participants
+        && request.resource.data.channelName == resource.data.channelName
+        && request.resource.data.callType == resource.data.callType
+        && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'updatedAt', 'acceptedAt', 'endedAt', 'calleeRingingAt'
+          'status', 'updatedAt', 'acceptedAt', 'endedAt', 'calleeRingingAt',
+          'participants', 'pendingUids', 'acceptedUids', 'participantNames'
         ])
         && request.resource.data.updatedAt is int
         && (
+          // The original callee signals that the incoming call UI is visible.
           (
-            request.auth.uid == resource.data.calleeUid
-            && resource.data.status == 'ringing'
-            && request.resource.data.status == 'accepted'
-            && request.resource.data.acceptedAt is int
-            && request.resource.data.acceptedAt == request.resource.data.updatedAt
-            && request.resource.data.get('endedAt', 0) == resource.data.get('endedAt', 0)
-            && request.resource.data.get('endedAt', 0) == 0
-          )
-          || (
-            request.auth.uid == resource.data.calleeUid
-            && resource.data.status == 'ringing'
-            && request.resource.data.status in ['rejected', 'missed']
-            && request.resource.data.get('acceptedAt', 0) == resource.data.get('acceptedAt', 0)
-            && request.resource.data.get('endedAt', 0) == resource.data.get('endedAt', 0)
-          )
-          || (
-            request.auth.uid == resource.data.callerUid
-            && resource.data.status == 'ringing'
-            && request.resource.data.status == 'missed'
-            && request.resource.data.get('acceptedAt', 0) == resource.data.get('acceptedAt', 0)
-            && request.resource.data.get('endedAt', 0) == resource.data.get('endedAt', 0)
-          )
-          || (
-            request.auth.uid == resource.data.callerUid
-            && resource.data.status in ['ringing', 'accepted', 'rejected', 'missed']
-            && request.resource.data.status == 'ended'
-            && request.resource.data.endedAt is int
-            && request.resource.data.endedAt == request.resource.data.updatedAt
-            && request.resource.data.get('acceptedAt', 0) == resource.data.get('acceptedAt', 0)
-          )
-          || (
-            request.auth.uid == resource.data.calleeUid
-            && resource.data.status in ['ringing', 'accepted']
-            && request.resource.data.status == 'ended'
-            && request.resource.data.endedAt is int
-            && request.resource.data.endedAt == request.resource.data.updatedAt
-            && request.resource.data.get('acceptedAt', 0) == resource.data.get('acceptedAt', 0)
-          )
-          || (
             request.auth.uid == resource.data.calleeUid
             && resource.data.status == 'ringing'
             && request.resource.data.status == resource.data.status
@@ -880,6 +845,95 @@ service cloud.firestore {
             && request.resource.data.calleeRingingAt == request.resource.data.updatedAt
             && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['calleeRingingAt', 'updatedAt'])
+          )
+          // A pending invitee accepts. The first acceptance starts the timer;
+          // later group invite acceptances must not reset it.
+          || (
+            request.auth.uid in resource.data.pendingUids
+            && request.auth.uid in resource.data.participants
+            && resource.data.status in ['ringing', 'accepted']
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.participants == resource.data.participants
+            && request.resource.data.pendingUids.size() == resource.data.pendingUids.size() - 1
+            && !(request.auth.uid in request.resource.data.pendingUids)
+            && request.resource.data.acceptedUids.size() == resource.data.acceptedUids.size() + 1
+            && request.auth.uid in request.resource.data.acceptedUids
+            && (
+              (resource.data.status == 'ringing'
+                && request.resource.data.acceptedAt == request.resource.data.updatedAt)
+              || (resource.data.status == 'accepted'
+                && request.resource.data.acceptedAt == resource.data.acceptedAt)
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'updatedAt', 'acceptedAt', 'pendingUids', 'acceptedUids'
+            ])
+          )
+          // Declining a later group invitation removes only that invitee.
+          || (
+            request.auth.uid in resource.data.pendingUids
+            && resource.data.status == 'accepted'
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.participants == resource.data.participants
+            && request.resource.data.pendingUids.size() == resource.data.pendingUids.size() - 1
+            && !(request.auth.uid in request.resource.data.pendingUids)
+            && request.resource.data.acceptedUids == resource.data.acceptedUids
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['pendingUids', 'updatedAt'])
+          )
+          // Declining the only initial invitation closes the call as rejected.
+          || (
+            request.auth.uid == resource.data.calleeUid
+            && request.auth.uid in resource.data.pendingUids
+            && resource.data.status == 'ringing'
+            && resource.data.pendingUids.size() == 1
+            && request.resource.data.status == 'rejected'
+            && request.resource.data.participants == resource.data.participants
+            && request.resource.data.pendingUids.size() == 0
+            && request.resource.data.acceptedUids == resource.data.acceptedUids
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'pendingUids', 'updatedAt'
+            ])
+          )
+          // Existing participants can invite contacts, up to six people total.
+          || (
+            request.auth.uid in resource.data.participants
+            && resource.data.status in ['ringing', 'accepted']
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.participants is list
+            && request.resource.data.participants.size() > resource.data.participants.size()
+            && request.resource.data.participants.size() <= 6
+            && request.resource.data.participants.hasAll(resource.data.participants)
+            && request.resource.data.pendingUids is list
+            && request.resource.data.pendingUids.hasAll(resource.data.pendingUids)
+            && request.resource.data.pendingUids.size()
+              == resource.data.pendingUids.size()
+                + request.resource.data.participants.size()
+                - resource.data.participants.size()
+            && request.resource.data.acceptedUids == resource.data.acceptedUids
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'participants', 'pendingUids', 'participantNames', 'updatedAt'
+            ])
+          )
+          // The caller can time out an unanswered initial call.
+          || (
+            request.auth.uid == resource.data.callerUid
+            && resource.data.status == 'ringing'
+            && request.resource.data.status == 'missed'
+            && request.resource.data.pendingUids == resource.data.pendingUids
+            && request.resource.data.acceptedUids == resource.data.acceptedUids
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'updatedAt'])
+          )
+          // Any participant can end the whole group call.
+          || (
+            request.auth.uid in resource.data.participants
+            && resource.data.status in ['ringing', 'accepted', 'rejected', 'missed']
+            && request.resource.data.status == 'ended'
+            && request.resource.data.endedAt is int
+            && request.resource.data.endedAt == request.resource.data.updatedAt
+            && request.resource.data.acceptedAt == resource.data.get('acceptedAt', 0)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'updatedAt', 'endedAt'])
           )
         );
 
