@@ -527,7 +527,7 @@ test("call records are visible only to participants and support incoming-call qu
   await assertFails(getDoc(doc(db("carol"), "calls/call1")));
   await assertSucceeds(getDocs(query(
     collection(db("bob"), "calls"),
-    where("calleeUid", "==", "bob")
+    where("participants", "array-contains", "bob")
   )));
   await assertSucceeds(getDocs(query(
     collection(db("alice"), "calls"),
