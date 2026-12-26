@@ -91,6 +91,7 @@ fun KhahishCallScreen(
     var session by remember(call.id) { mutableStateOf<KhahishAgoraSession?>(null) }
     var connectionStarted by remember(call.id) { mutableStateOf(false) }
     var remoteUid by remember(call.id) { mutableStateOf<Int?>(null) }
+    var remoteUids by remember(call.id) { mutableStateOf(emptySet<Int>()) }
     var peerPhotoUrl by remember(call.id) { mutableStateOf("") }
     var callElapsedSeconds by remember(call.id) { mutableIntStateOf(0) }
     var isMinimized by remember(call.id) { mutableStateOf(false) }
@@ -128,7 +129,7 @@ fun KhahishCallScreen(
 
     val peerUid = if (isIncoming) currentCall.callerUid else currentCall.calleeUid
     val displayName = if (isIncoming) currentCall.callerName else currentCall.calleeName
-    val isConnected = isJoined
+    val isConnected = isJoined && remoteUids.isNotEmpty()
 
     val requiredPermissions = remember(call.isVideo) {
         if (call.isVideo) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
@@ -301,9 +302,9 @@ fun KhahishCallScreen(
         }
     }
 
-    LaunchedEffect(call.id, currentCall.status, currentCall.acceptedAt, currentCall.updatedAt, isJoined) {
+    LaunchedEffect(call.id, currentCall.status, currentCall.acceptedAt, currentCall.updatedAt, isConnected) {
         val connectedAt = currentCall.acceptedAt.takeIf { it > 0L } ?: currentCall.updatedAt
-        if (isJoined && currentCall.status == "accepted" && connectedAt > 0L) {
+        if (isConnected && currentCall.status == "accepted" && connectedAt > 0L) {
             while (currentCall.status == "accepted") {
                 callElapsedSeconds = ((System.currentTimeMillis() - connectedAt)
                     .coerceAtLeast(0L) / 1000L).toInt()
@@ -421,6 +422,15 @@ fun KhahishCallScreen(
             textAlign = TextAlign.Center,
             maxLines = 2
         )
+
+        if (currentCall.participants.size > 2) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Group call · ${currentCall.participants.size} people",
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp
+            )
+        }
 
         Spacer(Modifier.height(12.dp))
 
