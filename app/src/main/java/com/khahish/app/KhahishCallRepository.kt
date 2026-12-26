@@ -44,7 +44,8 @@ data class KhahishCall(
             endedAt = document.getLong("endedAt") ?: 0L,
             calleeRingingAt = document.getLong("calleeRingingAt") ?: 0L,
             participants = (document.get("participants") as? List<*>)?.filterIsInstance<String>().orEmpty(),
-            pendingUids = (document.get("pendingUids") as? List<*>)?.filterIsInstance<String>().orEmpty(),
+            pendingUids = (document.get("pendingUids") as? List<*>)?.filterIsInstance<String>()
+                ?: if ((document.getString("status") ?: "ringing") == "ringing") listOf(document.getString("calleeUid").orEmpty()).filter { it.isNotBlank() } else emptyList(),
             acceptedUids = (document.get("acceptedUids") as? List<*>)?.filterIsInstance<String>().orEmpty(),
             participantNames = (document.get("participantNames") as? Map<*, *>)?.mapNotNull { (key, value) ->
                 if (key is String && value is String) key to value else null
@@ -90,7 +91,14 @@ class KhahishCallRepository(
             callType = if (isVideo) "video" else "voice",
             status = "ringing",
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            participants = listOf(callerUid, calleeUid),
+            pendingUids = listOf(calleeUid),
+            acceptedUids = emptyList(),
+            participantNames = mapOf(
+                callerUid to callerName.ifBlank { "Khahish User" },
+                calleeUid to calleeName.ifBlank { "Khahish User" }
+            )
         )
 
         calls.document(callId).set(
