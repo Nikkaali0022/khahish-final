@@ -104,6 +104,7 @@ fun KhahishCallScreen(
     val networkTone = remember(call.id) { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70) }
     val ringbackTone = remember(call.id) { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 65) }
     var previousCallStatus by remember(call.id) { mutableStateOf(call.status) }
+    var previousRemoteUids by remember(call.id) { mutableStateOf(emptySet<Int>()) }
 
     DisposableEffect(networkTone) {
         onDispose {
@@ -124,7 +125,10 @@ fun KhahishCallScreen(
     }
 
     LaunchedEffect(call.id, isIncoming, currentCall.status) {
-        if (!isIncoming && currentCall.status == "ringing") {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (!isIncoming && currentCall.status == "ringing" &&
+            audioManager?.ringerMode == AudioManager.RINGER_MODE_NORMAL
+        ) {
             while (currentCall.status == "ringing") {
                 ringbackTone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1_700)
                 delay(4_000L)
@@ -132,6 +136,16 @@ fun KhahishCallScreen(
         } else {
             ringbackTone.stopTone()
         }
+    }
+
+    LaunchedEffect(call.id, remoteUids, currentCall.participants) {
+        if (currentCall.participants.size > 2) {
+            val joined = remoteUids - previousRemoteUids
+            val left = previousRemoteUids - remoteUids
+            if (joined.isNotEmpty()) KhahishSoundEffects.play(context, KhahishSoundEffects.GROUP_CALL_JOIN)
+            if (left.isNotEmpty()) KhahishSoundEffects.play(context, KhahishSoundEffects.GROUP_CALL_LEAVE)
+        }
+        previousRemoteUids = remoteUids
     }
 
     fun finishCallLocally() {
