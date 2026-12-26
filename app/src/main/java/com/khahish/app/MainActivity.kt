@@ -5184,6 +5184,8 @@ fun ConversationScreen(
                 if (pendingChatMediaType == "video") {
                     KhahishVideoPlayer(
                         url = pendingChatMediaUri.toString(),
+                        isPlaying = false,
+                        showControls = true,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 420.dp)
                             .clip(RoundedCornerShape(14.dp))
                     )
