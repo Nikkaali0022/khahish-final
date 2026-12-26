@@ -57,6 +57,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -894,72 +895,46 @@ fun KhahishApp() {
                         containerColor = MaterialTheme.colorScheme.background,
                         floatingActionButtonPosition = if (oneHandedMode) FabPosition.Center else FabPosition.End,
                         topBar = {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                Color(0xFF031D1B),
-                                                Color(0xFF075C4C),
-                                                Color(0xFF003B42)
-                                            )
-                                        )
-                                    )
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.background)
                                     .statusBarsPadding()
-                                    .padding(horizontal = 18.dp, vertical = 7.dp)
+                                    .padding(start = 20.dp, end = 10.dp, top = 9.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
+                                if (tab == "Chats") {
+                                    Text(
+                                        "Khahish",
                                         modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                        fontSize = 29.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Green,
+                                        letterSpacing = (-0.7).sp
+                                    )
+                                } else {
+                                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                         Image(
                                             painter = painterResource(R.drawable.khahish_launcher),
                                             contentDescription = "Khahish logo",
-                                            modifier = Modifier.size(38.dp),
+                                            modifier = Modifier.size(32.dp),
                                             contentScale = ContentScale.Fit
                                         )
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(
-                                            "Khahish",
-                                            fontSize = 24.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = Color.White,
-                                            letterSpacing = 0.4.sp
-                                        )
-                                        Spacer(Modifier.width(7.dp))
-                                        Text("🦎", fontSize = 23.sp)
-                                    }
-
-                                    IconButton(onClick = {
-                                        if (KhahishAlertSettings.uiHapticsEnabled(appContext)) tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showNotifications = true
-                                    }) {
-                                        Icon(Icons.Default.Notifications, "Notifications", tint = Color.White)
-                                    }
-                                    IconButton(onClick = {
-                                        if (tab != "Settings" && KhahishAlertSettings.uiHapticsEnabled(appContext)) tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        tab = "Settings"
-                                    }) {
-                                        Icon(
-                                            Icons.Default.Settings,
-                                            "Settings",
-                                            tint = Color.White
-                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(tab, fontSize = 23.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                                     }
                                 }
-
-                                Spacer(Modifier.height(5.dp))
-
-                                Text(
-                                    if (tab == "Chats") "Messages" else tab,
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
+                                IconButton(onClick = {
+                                    if (KhahishAlertSettings.uiHapticsEnabled(appContext)) tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showNotifications = true
+                                }) {
+                                    Icon(Icons.Default.NotificationsNone, "Notifications", tint = MaterialTheme.colorScheme.onSurface)
+                                }
+                                IconButton(onClick = {
+                                    if (tab != "Settings" && KhahishAlertSettings.uiHapticsEnabled(appContext)) tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    tab = "Settings"
+                                }) {
+                                    Icon(Icons.Default.MoreVert, "More options", tint = MaterialTheme.colorScheme.onSurface)
+                                }
                             }
                         },
                         bottomBar = {
@@ -2008,6 +1983,7 @@ fun ChatList(
     var unreadCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
+    var chatFilter by remember { mutableStateOf("All") }
     // Persist last-known peer profile fields; blank cache snapshots must not flash defaults.
     val chatProfileCache = remember(currentUid) {
         context.getSharedPreferences("khahish_chat_profile_cache_$currentUid", Context.MODE_PRIVATE)
@@ -2296,8 +2272,13 @@ fun ChatList(
             item.copy(name = nickname, initials = nickname.firstOrNull()?.uppercase() ?: item.initials)
         } ?: item
     }
-    val filtered = displayChats.filter {
+    val searchedChats = displayChats.filter {
         it.name.contains(search, true) || it.message.contains(search, true)
+    }
+    val filtered = when (chatFilter) {
+        "Unread" -> searchedChats.filter { (unreadCounts[it.id] ?: 0) > 0 }
+        "Groups" -> searchedChats.filter { it.isGroup }
+        else -> searchedChats
     }
 
     if (selectedPictureUrl.isNotBlank()) Dialog(onDismissRequest = { selectedPictureUrl = "" }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -2385,29 +2366,69 @@ fun ChatList(
             }
         }
     } else {
-    Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 0.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Chats", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            if (incomingRequests.isNotEmpty()) {
-                Box(Modifier.clip(RoundedCornerShape(50)).background(Green.copy(alpha = 0.12f)).clickable { requestsTab = "Received"; showRequestsScreen = true }.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    Text("Requests ${incomingRequests.size}", color = Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            IconButton(onClick = { showPeopleSearchDialog = true }) {
-                Icon(Icons.Default.Search, contentDescription = "Find people", tint = MaterialTheme.colorScheme.primary)
-            }
-        }
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("Search conversations") },
-            leadingIcon = { Icon(Icons.Default.Search, null) },
+            placeholder = { Text("Search Khahish or messages", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            leadingIcon = { Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(18.dp),
-            singleLine = true
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+            shape = RoundedCornerShape(32.dp),
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                unfocusedBorderColor = Color.Transparent,
+                focusedBorderColor = Color.Transparent
+            )
         )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf("All", "Unread", "Groups").forEach { label ->
+                val selected = chatFilter == label
+                Surface(
+                    onClick = { chatFilter = label },
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (selected) Green.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (selected) Green.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Row(Modifier.padding(horizontal = 15.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = if (selected) Green else MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (label == "Unread" && unreadCounts.values.sum() > 0) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(unreadCounts.values.sum().toString(), color = if (selected) Green else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+            if (incomingRequests.isNotEmpty()) {
+                Surface(
+                    onClick = { requestsTab = "Received"; showRequestsScreen = true },
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Text("Requests ${incomingRequests.size}", modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Surface(
+                onClick = { showPeopleSearchDialog = true },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Find people", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(8.dp).size(18.dp))
+            }
+        }
 
         when {
             loading -> Box(
@@ -2446,7 +2467,7 @@ fun ChatList(
             }
 
             else -> LazyColumn(
-                contentPadding = PaddingValues(bottom = 90.dp)
+                contentPadding = PaddingValues(bottom = 90.dp, top = 2.dp)
             ) {
                 items(filtered, key = { it.id }) { chat ->
                     Row(
