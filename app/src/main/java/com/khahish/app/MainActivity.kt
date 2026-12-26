@@ -35,6 +35,8 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
@@ -982,40 +984,30 @@ fun KhahishApp() {
                             }
                         }
                     ) { padding ->
-                        AnimatedContent(
-                            targetState = tab,
-                            modifier = Modifier.pointerInput(tab) {
-                                var dragDistance = 0f
-                                detectHorizontalDragGestures(
-                                    onHorizontalDrag = { _, amount -> dragDistance += amount },
-                                    onDragEnd = {
-                                        if (abs(dragDistance) > 80f) {
-                                            val currentIndex = tabOrder.indexOf(tab)
-                                            val nextIndex = if (dragDistance < 0f) currentIndex + 1 else currentIndex - 1
-                                            if (nextIndex in tabOrder.indices) tab = tabOrder[nextIndex]
-                                        }
-                                        dragDistance = 0f
-                                    },
-                                    onDragCancel = { dragDistance = 0f }
-                                )
-                            },
-                            transitionSpec = {
-                                when {
-                                    animationsEnabled && slideTransitionsEnabled -> {
-                                        val movingForward = tabOrder.indexOf(targetState) > tabOrder.indexOf(initialState)
-                                        (slideInHorizontally(animationSpec = tween(durationMillis = 160)) { width -> if (movingForward) width / 3 else -width / 3 } +
-                                            fadeIn(animationSpec = tween(durationMillis = 130))) togetherWith
-                                            (slideOutHorizontally(animationSpec = tween(durationMillis = 140)) { width -> if (movingForward) -width / 3 else width / 3 } +
-                                                fadeOut(animationSpec = tween(durationMillis = 110)))
-                                    }
-                                    animationsEnabled -> fadeIn(animationSpec = tween(durationMillis = 130)) togetherWith
-                                        fadeOut(animationSpec = tween(durationMillis = 110))
-                                    else -> EnterTransition.None togetherWith ExitTransition.None
+                        val tabPagerState = rememberPagerState(
+                            initialPage = tabOrder.indexOf(tab).coerceAtLeast(0),
+                            pageCount = { tabOrder.size }
+                        )
+                        LaunchedEffect(tab, animationsEnabled, slideTransitionsEnabled) {
+                            val targetPage = tabOrder.indexOf(tab).coerceAtLeast(0)
+                            if (tabPagerState.currentPage != targetPage) {
+                                if (animationsEnabled && slideTransitionsEnabled) {
+                                    tabPagerState.animateScrollToPage(targetPage)
+                                } else {
+                                    tabPagerState.scrollToPage(targetPage)
                                 }
-                            },
-                            label = "main_tab_transition"
-                        ) { selectedTab ->
-                            when (selectedTab) {
+                            }
+                        }
+                        LaunchedEffect(tabPagerState.currentPage) {
+                            val visibleTab = tabOrder[tabPagerState.currentPage]
+                            if (tab != visibleTab) tab = visibleTab
+                        }
+                        HorizontalPager(
+                            state = tabPagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            key = { page -> tabOrder[page] }
+                        ) { page ->
+                            when (tabOrder[page]) {
                                 "Chats" -> ChatList(
                                     modifier = Modifier.padding(padding),
                                     currentUid = user.uid,
@@ -3119,6 +3111,7 @@ fun ConversationScreen(
         onDispose { settingsRegistration.remove() }
     }
     var attachmentMenu by remember { mutableStateOf(false) }
+    var messagesSnapshotInitialized by remember(chat.id) { mutableStateOf(false) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceLocked by remember { mutableStateOf(false) }
     var voiceElapsedSeconds by remember { mutableLongStateOf(0L) }
@@ -3438,6 +3431,7 @@ fun ConversationScreen(
             recorder.setOutputFile(output.absolutePath)
             recorder.prepare()
             recorder.start()
+            KhahishSoundEffects.play(context, KhahishSoundEffects.VOICE_START)
             voiceRecorder = recorder
             voiceRecordingFile = output
             voiceElapsedSeconds = 0L
@@ -3487,6 +3481,7 @@ fun ConversationScreen(
         val voiceUri = Uri.fromFile(file)
         // Route voice recordings through the same durable Room outbox as other media.
         // The cache copy is removed only after the app-private outbox copy is saved.
+        KhahishSoundEffects.play(context, KhahishSoundEffects.VOICE_SEND)
         queueChatMedia(voiceUri, "audio", sourceFileToDelete = file)
     }
 
@@ -3599,6 +3594,14 @@ fun ConversationScreen(
             .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
 
+                if (messagesSnapshotInitialized) {
+                    snapshot.documentChanges
+                        .filter { it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED }
+                        .filter { (it.document.getString("senderId") ?: "") != currentUserId }
+                        .filter { !it.document.metadata.hasPendingWrites() }
+                        .forEach { KhahishSoundEffects.play(context, KhahishSoundEffects.MESSAGE_RECEIVED) }
+                }
+                messagesSnapshotInitialized = true
                 messages = snapshot.documents.map { doc ->
                     MessageItem(
                         id = doc.id,
@@ -5822,6 +5825,7 @@ private fun sendChatMessage(
             // Firestore stores this write in its local persistent queue immediately,
             // renders it with hasPendingWrites=true, and retries it after reconnect.
             val writeTask = chatRef.collection("messages").add(data)
+            KhahishSoundEffects.play(context, KhahishSoundEffects.MESSAGE_SENT)
             completeOnce()
 
             writeTask.addOnSuccessListener { messageDocument ->
