@@ -531,6 +531,15 @@ test("call records are visible only to participants and support incoming-call qu
     collection(db("alice"), "calls"),
     where("participants", "array-contains", "alice")
   )));
+  const ringingAt = Date.now();
+  await assertSucceeds(updateDoc(doc(db("bob"), "calls/call1"), {
+    calleeRingingAt: ringingAt,
+    updatedAt: ringingAt
+  }));
+  await assertFails(updateDoc(doc(db("alice"), "calls/call1"), {
+    calleeRingingAt: Date.now(),
+    updatedAt: Date.now()
+  }));
   const acceptedAt = Date.now();
   await assertSucceeds(updateDoc(doc(db("bob"), "calls/call1"), {
     status: "accepted",
