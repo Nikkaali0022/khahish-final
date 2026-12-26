@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.PowerManager
 import android.view.SurfaceView
@@ -22,6 +23,8 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -69,6 +72,8 @@ fun KhahishCallScreen(
     var errorText by remember(call.id) { mutableStateOf("") }
     var isJoined by remember(call.id) { mutableStateOf(false) }
     var isMuted by remember(call.id) { mutableStateOf(false) }
+    var isOnHold by remember(call.id) { mutableStateOf(false) }
+    var networkTrouble by remember(call.id) { mutableStateOf(false) }
     var cameraEnabled by remember(call.id) { mutableStateOf(true) }
     var selectedAudioRoute by remember(call.id) { mutableStateOf(if (call.isVideo) "speaker" else "earpiece") }
     var audioRouteMenuExpanded by remember(call.id) { mutableStateOf(false) }
@@ -83,6 +88,24 @@ fun KhahishCallScreen(
     var selectedBeautyFilter by remember(call.id) { mutableStateOf("Natural") }
     var showBeautyFilters by remember(call.id) { mutableStateOf(false) }
     val latestSession by rememberUpdatedState(session)
+    val networkTone = remember(call.id) { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70) }
+
+    DisposableEffect(networkTone) {
+        onDispose {
+            try { networkTone.stopTone(); networkTone.release() } catch (_: Exception) { }
+        }
+    }
+
+    LaunchedEffect(networkTrouble, call.isVideo) {
+        if (networkTrouble && !call.isVideo) {
+            while (true) {
+                networkTone.startTone(ToneGenerator.TONE_PROP_BEEP, 180)
+                delay(1_500)
+            }
+        } else {
+            networkTone.stopTone()
+        }
+    }
 
     fun finishCallLocally() {
         session?.leave()
@@ -120,11 +143,15 @@ fun KhahishCallScreen(
                     context = context,
                     credentials = token,
                     isVideoCall = currentCall.isVideo,
-                    onJoined = { isJoined = true; statusText = "Connected"; errorText = "" },
+                    onJoined = { isJoined = true; networkTrouble = false; statusText = "Connected"; errorText = "" },
                     onRemoteUserJoined = { uid -> remoteUid = uid; statusText = "Connected"; errorText = "" },
                     onRemoteUserLeft = { statusText = "The other person left the call" },
                     onFailure = { message -> statusText = "Connection failed"; errorText = message },
-                    onTokenRenewalFailure = { message ->
+                    onNetworkTroubleChanged = { troubled ->
+                networkTrouble = troubled
+                statusText = if (troubled) "Connecting…" else if (isJoined) "Connected" else statusText
+            },
+            onTokenRenewalFailure = { message ->
                         if (isJoined) {
                             statusText = "Connected"
                             errorText = "Your call is still connected, but its calling credentials could not be renewed. Check the calling server configuration for longer calls."
@@ -203,7 +230,7 @@ fun KhahishCallScreen(
                     "rejected" -> { KhahishMessagingService.cancelIncomingCallNotification(context, call.id); errorText = ""; statusText = "Call declined"; finishCallLocally() }
                     "ended" -> { KhahishMessagingService.cancelIncomingCallNotification(context, call.id); errorText = ""; statusText = "Call ended"; finishCallLocally() }
                     "missed" -> { KhahishMessagingService.cancelIncomingCallNotification(context, call.id); errorText = ""; statusText = "Missed call"; finishCallLocally() }
-                    "ringing" -> statusText = if (isIncoming) "Incoming call" else "Ringing…"
+                    "ringing" -> statusText = if (isIncoming) "Incoming call" else if (updated.calleeRingingAt > 0L) "Ringing" else "Calling…"
                 }
             }
         }
@@ -211,6 +238,12 @@ fun KhahishCallScreen(
             // Do not tear down Agora when the Activity/UI leaves the foreground.
             // The foreground service retains the live session until the call is explicitly ended.
             registration.remove()
+        }
+    }
+
+    LaunchedEffect(call.id, isIncoming, currentCall.status) {
+        if (isIncoming && currentCall.status == "ringing" && currentCall.calleeRingingAt == 0L) {
+            repository.markCalleeRinging(call.id) { message -> errorText = message }
         }
     }
 
@@ -348,7 +381,7 @@ fun KhahishCallScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        if (isConnected) {
+        if (isConnected && !networkTrouble) {
             Text(
                 formatKhahishCallDuration(callElapsedSeconds),
                 color = colors.onSurfaceVariant,
@@ -358,7 +391,7 @@ fun KhahishCallScreen(
             Spacer(Modifier.height(6.dp))
             Text("Connected", color = colors.primary, fontSize = 13.sp)
         } else {
-            Text(statusText, color = colors.onSurfaceVariant, fontSize = 15.sp)
+            Text(if (networkTrouble) "Connecting…" else statusText, color = colors.onSurfaceVariant, fontSize = 15.sp)
         }
 
         if (call.isVideo && credentials != null) {
@@ -487,6 +520,16 @@ fun KhahishCallScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                CallControlButton(
+                    icon = if (isOnHold) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    label = if (isOnHold) "Resume" else "Hold",
+                    background = if (isOnHold) colors.primaryContainer else colors.surfaceVariant,
+                    onClick = {
+                        isOnHold = !isOnHold
+                        session?.setOnHold(isOnHold)
+                        if (!isOnHold) session?.setMicrophoneMuted(isMuted)
+                    }
+                )
                 CallControlButton(
                     icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
                     label = if (isMuted) "Unmute" else "Mute",
