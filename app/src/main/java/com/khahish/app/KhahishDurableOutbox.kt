@@ -55,7 +55,7 @@ interface KhahishOutboxDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: KhahishOutboxItem)
 
-    @Query("SELECT * FROM khahish_outbox WHERE status IN ('queued','uploading') ORDER BY createdAt ASC")
+    @Query("SELECT * FROM khahish_outbox WHERE status IN ('queued','uploading','failed_retryable') ORDER BY createdAt ASC")
     suspend fun pending(): List<KhahishOutboxItem>
 
     @Query("SELECT * FROM khahish_outbox ORDER BY createdAt ASC")
@@ -116,20 +116,25 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
         val dao = KhahishOutboxDatabase.get(applicationContext).outbox()
         val currentUid = FirebaseAuth.getInstance().currentUser?.uid ?: return@withContext Result.retry()
         val http = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(90, TimeUnit.SECONDS)
+            .connectTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.MINUTES)
+            .writeTimeout(10, TimeUnit.MINUTES)
+            .callTimeout(15, TimeUnit.MINUTES)
+            .retryOnConnectionFailure(true)
             .build()
+        var activeItemId: String? = null
 
         try {
             for (item in dao.pending()) {
+                activeItemId = item.id
                 if (item.senderUid != currentUid) {
                     dao.setStatus(item.id, "failed_account")
                     continue
                 }
                 val file = File(item.localFilePath)
-                if (item.localFilePath.isNotBlank() && !file.exists()) {
+                if (item.localFilePath.isNotBlank() && (!file.exists() || !file.isFile || file.length() == 0L)) {
                     dao.setStatus(item.id, "failed_missing_file")
+                    activeItemId = null
                     continue
                 }
                 dao.setStatus(item.id, "uploading")
@@ -138,7 +143,8 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                     val resource = when (item.mediaType) {
                         "image" -> "image"
                         "document" -> "raw"
-                        else -> "video"
+                        "audio", "voice", "video" -> "video"
+                        else -> error("Unsupported media type: ${item.mediaType}")
                     }
                     val mime = when (item.mediaType) {
                         "image" -> "image/*"
@@ -155,8 +161,11 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                         .post(body)
                         .build()
                     http.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) error("Media upload failed (HTTP ${response.code})")
-                        remote = JSONObject(response.body?.string().orEmpty()).optString("secure_url")
+                        val responseText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            error("Media upload failed (HTTP ${response.code}): ${responseText.take(300)}")
+                        }
+                        remote = JSONObject(responseText).optString("secure_url")
                         if (remote.isBlank()) error("Cloud media URL was not returned")
                     }
                     dao.saveUploadedUrl(item.id, remote)
@@ -194,11 +203,12 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                     "updatedAt" to item.createdAt
                 )))
                 dao.delete(item.id)
-                file.delete()
+                if (file.exists()) file.delete()
+                activeItemId = null
             }
             Result.success()
         } catch (_: Exception) {
-            dao.pending().forEach { dao.setStatus(it.id, "queued") }
+            activeItemId?.let { dao.setStatus(it, "failed_retryable") }
             Result.retry()
         }
     }
