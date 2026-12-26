@@ -53,6 +53,44 @@ class KhahishOutboxInstrumentedTest {
     }
 
     @Test
+    fun queuedVoiceMessageSurvivesDatabaseReopenAndRetryState() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseName = "outbox-voice-test-${System.nanoTime()}.db"
+        val first = Room.databaseBuilder(context, KhahishOutboxDatabase::class.java, databaseName)
+            .allowMainThreadQueries()
+            .build()
+        val id = "kh_voice_test_message"
+        first.outbox().insert(
+            KhahishOutboxItem(
+                id = id,
+                chatId = "voice_test_chat",
+                senderUid = "voice_test_sender",
+                localFilePath = "/test/private/voice.m4a",
+                mediaType = "audio",
+                caption = "",
+                createdAt = 654321L,
+                status = "queued"
+            )
+        )
+        first.outbox().setStatus(id, "failed_retryable")
+        first.close()
+
+        val reopened = Room.databaseBuilder(context, KhahishOutboxDatabase::class.java, databaseName)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val restored = reopened.outbox().pending().single()
+            assertEquals(id, restored.id)
+            assertEquals("audio", restored.mediaType)
+            assertEquals("failed_retryable", restored.status)
+            assertEquals("voice_test_chat", restored.chatId)
+        } finally {
+            reopened.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
     fun offlineStoryAudienceAndExplicitRecipientSnapshotArePersisted() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val databaseName = "outbox-story-test-${System.nanoTime()}.db"
