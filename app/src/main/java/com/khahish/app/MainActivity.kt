@@ -1134,6 +1134,9 @@ fun KhahishApp() {
 }
 
 }
+}
+}
+
 
 private fun khahishTypography(fontName: String): Typography {
     val base = Typography()
