@@ -3191,24 +3191,25 @@ fun ConversationScreen(
                 }
                 val suffix = uri.lastPathSegment?.substringAfterLast('.', "")
                     ?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
-                localFile = File(directory, "$queueId.$suffix")
+                val targetFile = File(directory, "$queueId.$suffix")
+                localFile = targetFile
                 val sourceStream = if (uri.scheme == "file") {
                     uri.path?.let { File(it).inputStream() }
                 } else {
                     context.contentResolver.openInputStream(uri)
                 }
                 sourceStream?.use { input ->
-                    localFile.outputStream().use { output -> input.copyTo(output) }
+                    targetFile.outputStream().use { output -> input.copyTo(output) }
                 } ?: error("Selected attachment is no longer accessible")
-                if (!localFile.exists() || localFile.length() == 0L) {
+                if (!targetFile.exists() || targetFile.length() == 0L) {
                     error("The selected attachment is empty")
                 }
-                val localUri = Uri.fromFile(localFile).toString()
+                val localUri = Uri.fromFile(targetFile).toString()
                 KhahishDurableOutbox.enqueue(context, KhahishOutboxItem(
                     id = queueId,
                     chatId = chatRef.id,
                     senderUid = currentUserId,
-                    localFilePath = localFile.absolutePath,
+                    localFilePath = targetFile.absolutePath,
                     mediaType = mediaType,
                     caption = caption,
                     createdAt = createdAt
