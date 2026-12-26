@@ -120,12 +120,22 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(90, TimeUnit.SECONDS)
             .build()
+        val db = FirebaseFirestore.getInstance()
 
         try {
             for (item in dao.pending()) {
                 if (item.senderUid != currentUid) {
                     dao.setStatus(item.id, "failed_account")
                     continue
+                }
+                if (item.outboxType != "story") {
+                    val chatSnapshot = com.google.android.gms.tasks.Tasks.await(
+                        db.collection("chats").document(item.chatId).get()
+                    )
+                    if (chatSnapshot.getBoolean("e2eeEnabled") == true) {
+                        dao.setStatus(item.id, "failed_e2ee_media_unsupported")
+                        continue
+                    }
                 }
                 val file = File(item.localFilePath)
                 if (item.localFilePath.isNotBlank() && !file.exists()) {
@@ -162,7 +172,6 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                     dao.saveUploadedUrl(item.id, remote)
                 }
 
-                val db = FirebaseFirestore.getInstance()
                 if (item.outboxType == "story") {
                     publishOfflineStory(db, item, remote)
                     dao.delete(item.id)
@@ -170,6 +179,11 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                     continue
                 }
                 val chatRef = db.collection("chats").document(item.chatId)
+                val latestChat = com.google.android.gms.tasks.Tasks.await(chatRef.get())
+                if (latestChat.getBoolean("e2eeEnabled") == true) {
+                    dao.setStatus(item.id, "failed_e2ee_media_unsupported")
+                    continue
+                }
                 val messageRef = chatRef.collection("messages").document(item.id)
                 val message = hashMapOf<String, Any>(
                     "senderId" to item.senderUid,
