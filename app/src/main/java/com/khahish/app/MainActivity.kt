@@ -4225,13 +4225,20 @@ fun ConversationScreen(
                         when (msg.mediaType) {
                             "image" -> {
                                 if (showMediaPreviews) {
+                                    val photoSource = msg.localPreviewUri.takeIf {
+                                        it.isNotBlank() && msg.uploadProgress >= 0
+                                    } ?: msg.imageUrl
                                     AsyncImage(
-                                        model = msg.localPreviewUri.takeIf { msg.uploadProgress >= 0 } ?: msg.imageUrl,
+                                        model = coil.request.ImageRequest.Builder(context)
+                                            .data(photoSource)
+                                            .size(900, 900)
+                                            .crossfade(false)
+                                            .build(),
                                         contentDescription = "Shared photo — tap to view full screen",
                                         modifier = Modifier
                                             .sizeIn(maxWidth = 250.dp, maxHeight = 250.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable { photoToView = msg.imageUrl },
+                                            .clickable { if (photoSource.isNotBlank()) photoToView = photoSource },
                                         contentScale = ContentScale.Crop
                                     )
                                 } else {
@@ -5161,7 +5168,11 @@ fun ConversationScreen(
                 photoOffset = if (photoScale > 1f) photoOffset + panChange else Offset.Zero
             }
             AsyncImage(
-                model = photoToView,
+                model = coil.request.ImageRequest.Builder(context)
+                    .data(photoToView)
+                    .size(1600, 1600)
+                    .crossfade(false)
+                    .build(),
                 contentDescription = "Full-screen photo — pinch to zoom",
                 modifier = Modifier.fillMaxSize()
                     .graphicsLayer(
