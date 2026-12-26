@@ -94,6 +94,8 @@ fun KhahishSettingsScreen(
     var callEventSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.CALL_CONNECTED)) }
     var receiptEventSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.MESSAGE_DELIVERED)) }
     var groupCallSounds by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.GROUP_CALL_JOIN)) }
+    var uploadCompleteSound by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.UPLOAD_COMPLETE)) }
+    var friendAcceptedSound by remember { mutableStateOf(KhahishSoundEffects.isEnabled(context, KhahishSoundEffects.FRIEND_ACCEPTED)) }
     var showStorage by remember { mutableStateOf(false) }
     var showSupport by remember { mutableStateOf(false) }
     var adminTapCount by remember { mutableStateOf(0) }
@@ -562,6 +564,14 @@ fun KhahishSettingsScreen(
                     groupCallSounds = it
                     KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.GROUP_CALL_JOIN, it)
                     KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.GROUP_CALL_LEAVE, it)
+                }
+                KhahishSettingsSwitch("Upload complete sound", "A soft tone after media or story upload finishes", uploadCompleteSound) {
+                    uploadCompleteSound = it
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.UPLOAD_COMPLETE, it)
+                }
+                KhahishSettingsSwitch("Friend request accepted sound", "A confirmation tone when an incoming request is accepted", friendAcceptedSound) {
+                    friendAcceptedSound = it
+                    KhahishSoundEffects.setEnabled(context, KhahishSoundEffects.FRIEND_ACCEPTED, it)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { KhahishSoundEffects.preview(context, KhahishSoundEffects.MESSAGE_SENT) }) { Text("Preview message sound") }
