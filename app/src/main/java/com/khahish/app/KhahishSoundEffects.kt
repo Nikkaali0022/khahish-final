@@ -15,6 +15,12 @@ internal object KhahishSoundEffects {
     const val MESSAGE_RECEIVED = "message_received"
     const val VOICE_START = "voice_start"
     const val VOICE_SEND = "voice_send"
+    const val VOICE_CANCEL = "voice_cancel"
+    const val GROUP_MESSAGE_RECEIVED = "group_message_received"
+    const val MESSAGE_DELIVERED = "message_delivered"
+    const val MESSAGE_READ = "message_read"
+    const val GROUP_CALL_JOIN = "group_call_join"
+    const val GROUP_CALL_LEAVE = "group_call_leave"
     const val CALL_CONNECTED = "call_connected"
     const val CALL_ENDED = "call_ended"
     const val CALL_REJECTED = "call_rejected"
@@ -41,6 +47,12 @@ internal object KhahishSoundEffects {
             MESSAGE_RECEIVED -> ToneGenerator.TONE_PROP_BEEP
             VOICE_START -> ToneGenerator.TONE_PROP_PROMPT
             VOICE_SEND -> ToneGenerator.TONE_PROP_ACK
+            VOICE_CANCEL -> ToneGenerator.TONE_PROP_NACK
+            GROUP_MESSAGE_RECEIVED -> ToneGenerator.TONE_PROP_BEEP
+            MESSAGE_DELIVERED -> ToneGenerator.TONE_PROP_ACK
+            MESSAGE_READ -> ToneGenerator.TONE_SUP_CONFIRM
+            GROUP_CALL_JOIN -> ToneGenerator.TONE_PROP_PROMPT
+            GROUP_CALL_LEAVE -> ToneGenerator.TONE_PROP_BEEP
             CALL_CONNECTED -> ToneGenerator.TONE_SUP_CONFIRM
             CALL_ENDED -> ToneGenerator.TONE_PROP_BEEP
             CALL_REJECTED, CALL_MISSED -> ToneGenerator.TONE_SUP_ERROR
