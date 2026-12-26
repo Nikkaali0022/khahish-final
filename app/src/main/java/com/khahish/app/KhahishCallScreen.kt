@@ -94,6 +94,7 @@ fun KhahishCallScreen(
     var remoteUid by remember(call.id) { mutableStateOf<Int?>(null) }
     var remoteUids by remember(call.id) { mutableStateOf(emptySet<Int>()) }
     var peerPhotoUrl by remember(call.id) { mutableStateOf("") }
+    var peerIsOnline by remember(call.id) { mutableStateOf(false) }
     var callElapsedSeconds by remember(call.id) { mutableIntStateOf(0) }
     var isMinimized by remember(call.id) { mutableStateOf(false) }
     var selectedBeautyFilter by remember(call.id) { mutableStateOf("Natural") }
@@ -223,8 +224,16 @@ fun KhahishCallScreen(
                 .document(peerUid)
                 .addSnapshotListener { snapshot, _ ->
                     peerPhotoUrl = snapshot?.getString("photoUrl").orEmpty()
+                    peerIsOnline = snapshot?.getBoolean("isOnline") == true &&
+                        snapshot.getBoolean("onlineStatusVisible") != false
                 }
             onDispose { registration.remove() }
+        }
+    }
+
+    LaunchedEffect(peerIsOnline, isIncoming, currentCall.status, currentCall.calleeRingingAt) {
+        if (!isIncoming && currentCall.status == "ringing") {
+            statusText = if (peerIsOnline || currentCall.calleeRingingAt > 0L) "Ringing" else "Calling…"
         }
     }
 
@@ -241,7 +250,7 @@ fun KhahishCallScreen(
                     "rejected" -> { KhahishMessagingService.cancelIncomingCallNotification(context, call.id); errorText = ""; statusText = "Call declined"; finishCallLocally() }
                     "ended" -> { KhahishMessagingService.cancelIncomingCallNotification(context, call.id); errorText = ""; statusText = "Call ended"; finishCallLocally() }
                     "missed" -> { KhahishMessagingService.cancelIncomingCallNotification(context, call.id); errorText = ""; statusText = "Missed call"; finishCallLocally() }
-                    "ringing" -> statusText = if (isIncoming) "Incoming call" else if (updated.calleeRingingAt > 0L) "Ringing" else "Calling…"
+                    "ringing" -> statusText = if (isIncoming) "Incoming call" else if (peerIsOnline || updated.calleeRingingAt > 0L) "Ringing" else "Calling…"
                 }
             }
         }
