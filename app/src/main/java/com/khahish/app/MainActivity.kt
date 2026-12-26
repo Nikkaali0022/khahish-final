@@ -4277,8 +4277,8 @@ fun ConversationScreen(
                                         msg.text,
                                         modifier = Modifier.weight(1f, fill = false),
                                         color = if (isSelected) MaterialTheme.colorScheme.onSurface else bubbleTextColor,
-                                        fontSize = if (msg.mediaType == "text" && msg.replyToMessageId.isBlank() && isSingleEmojiMessage(msg.text)) 52.sp else 15.sp,
-                                        lineHeight = if (msg.mediaType == "text" && msg.replyToMessageId.isBlank() && isSingleEmojiMessage(msg.text)) 58.sp else 20.sp
+                                        fontSize = if (msg.mediaType == "text" && msg.replyToMessageId.isBlank() && isSingleEmojiMessage(msg.text)) 52.sp else (15f * chatFontScale).sp,
+                                        lineHeight = if (msg.mediaType == "text" && msg.replyToMessageId.isBlank() && isSingleEmojiMessage(msg.text)) 58.sp else (20f * chatFontScale).sp
                                     )
                                     Spacer(Modifier.width(7.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4313,7 +4313,7 @@ fun ConversationScreen(
                                     }
                                 }
                             } else {
-                                Text(msg.text, color = if (isSelected) MaterialTheme.colorScheme.onSurface else bubbleTextColor, fontSize = 15.sp)
+                                Text(msg.text, color = if (isSelected) MaterialTheme.colorScheme.onSurface else bubbleTextColor, fontSize = (15f * chatFontScale).sp)
                             }
                         }
                         if (msg.restoredFromBackup) {
