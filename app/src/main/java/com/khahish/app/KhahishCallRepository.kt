@@ -17,7 +17,8 @@ data class KhahishCall(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     val acceptedAt: Long = 0L,
-    val endedAt: Long = 0L
+    val endedAt: Long = 0L,
+    val calleeRingingAt: Long = 0L
 ) {
     val isVideo: Boolean get() = callType == "video"
 
@@ -34,7 +35,8 @@ data class KhahishCall(
             createdAt = document.getLong("createdAt") ?: 0L,
             updatedAt = document.getLong("updatedAt") ?: 0L,
             acceptedAt = document.getLong("acceptedAt") ?: 0L,
-            endedAt = document.getLong("endedAt") ?: 0L
+            endedAt = document.getLong("endedAt") ?: 0L,
+            calleeRingingAt = document.getLong("calleeRingingAt") ?: 0L
         )
     }
 }
@@ -145,6 +147,18 @@ class KhahishCallRepository(
                 )
             }
         }
+
+    /** Called by the callee only when the incoming-call UI is actually presented. */
+    fun markCalleeRinging(callId: String, onError: (String) -> Unit = {}) {
+        calls.document(callId).update(
+            mapOf(
+                "calleeRingingAt" to System.currentTimeMillis(),
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).addOnFailureListener { error ->
+            onError(error.message ?: "Unable to update ringing status.")
+        }
+    }
 
     fun acceptCall(callId: String, onError: (String) -> Unit = {}) {
         updateStatus(callId, "accepted", onError)
