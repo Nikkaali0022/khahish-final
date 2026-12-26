@@ -69,6 +69,7 @@ fun KhahishCallScreen(
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val repository = remember { KhahishCallRepository() }
+    val currentUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
 
     var currentCall by remember(call.id) { mutableStateOf(call) }
     var statusText by remember(call.id) {
@@ -348,7 +349,7 @@ fun KhahishCallScreen(
                     })
                     if (isJoined && !call.isVideo && currentCall.participants.size < 6) {
                         DropdownMenuItem(
-                            text = { Text("Add people") },
+                            text = { Text("Add Call") },
                             leadingIcon = { Icon(Icons.Default.PersonAdd, null) },
                             onClick = {
                                 callOptionsExpanded = false
@@ -544,7 +545,7 @@ fun KhahishCallScreen(
 
         Spacer(Modifier.weight(1f))
 
-        if (isIncoming && currentCall.status == "ringing") {
+        if (isIncoming && currentUid in currentCall.pendingUids) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
