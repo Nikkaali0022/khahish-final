@@ -829,7 +829,7 @@ service cloud.firestore {
         && request.resource.data.calleeUid == resource.data.calleeUid
         && request.resource.data.participants == resource.data.participants
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'updatedAt', 'acceptedAt', 'endedAt'
+          'status', 'updatedAt', 'acceptedAt', 'endedAt', 'calleeRingingAt'
         ])
         && request.resource.data.updatedAt is int
         && (
@@ -871,6 +871,15 @@ service cloud.firestore {
             && request.resource.data.endedAt is int
             && request.resource.data.endedAt == request.resource.data.updatedAt
             && request.resource.data.get('acceptedAt', 0) == resource.data.get('acceptedAt', 0)
+          )
+          || (
+            request.auth.uid == resource.data.calleeUid
+            && resource.data.status == 'ringing'
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.calleeRingingAt is int
+            && request.resource.data.calleeRingingAt == request.resource.data.updatedAt
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['calleeRingingAt', 'updatedAt'])
           )
         );
 
