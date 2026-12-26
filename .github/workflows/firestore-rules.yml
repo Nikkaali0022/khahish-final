@@ -16,7 +16,7 @@ on:
       - "package.json"
       - ".github/workflows/firestore-rules.yml"
   push:
-    branches: [feature/agora-calling, work/khahish-consolidated-final]
+    branches: [main, feature/agora-calling, work/khahish-consolidated-final]
     paths:
       - "firestore.rules"
       - "firestore.indexes.json"
