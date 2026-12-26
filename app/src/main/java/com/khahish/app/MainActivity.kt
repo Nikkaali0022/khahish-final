@@ -3112,6 +3112,8 @@ fun ConversationScreen(
     }
     var attachmentMenu by remember { mutableStateOf(false) }
     var messagesSnapshotInitialized by remember(chat.id) { mutableStateOf(false) }
+    var receiptSnapshotInitialized by remember(chat.id) { mutableStateOf(false) }
+    var messageReceiptStates by remember(chat.id) { mutableStateOf(emptyMap<String, Pair<Boolean, Boolean>>()) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceLocked by remember { mutableStateOf(false) }
     var voiceElapsedSeconds by remember { mutableLongStateOf(0L) }
@@ -3455,6 +3457,7 @@ fun ConversationScreen(
             voiceRecorder = null
             voiceRecordingFile?.delete()
             voiceRecordingFile = null
+            if (isRecordingVoice) KhahishSoundEffects.play(context, KhahishSoundEffects.VOICE_CANCEL)
             isRecordingVoice = false
             voiceLocked = false
             voiceElapsedSeconds = 0L
@@ -3599,9 +3602,33 @@ fun ConversationScreen(
                         .filter { it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED }
                         .filter { (it.document.getString("senderId") ?: "") != currentUserId }
                         .filter { !it.document.metadata.hasPendingWrites() }
-                        .forEach { KhahishSoundEffects.play(context, KhahishSoundEffects.MESSAGE_RECEIVED) }
+                        .forEach {
+                            val event = if (chat.isGroup) KhahishSoundEffects.GROUP_MESSAGE_RECEIVED else KhahishSoundEffects.MESSAGE_RECEIVED
+                            KhahishSoundEffects.play(context, event)
+                        }
                 }
                 messagesSnapshotInitialized = true
+                val nextReceiptStates = snapshot.documents.associate { doc ->
+                    val delivered = (doc.get("deliveredTo") as? List<*>)?.isNotEmpty() == true
+                    val read = (doc.get("readBy") as? List<*>)?.any { it is String && it != (doc.getString("senderId") ?: "") } == true
+                    doc.id to (delivered to read)
+                }
+                if (receiptSnapshotInitialized) {
+                    snapshot.documents.forEach { doc ->
+                        if ((doc.getString("senderId") ?: "") == currentUserId) {
+                            val old = messageReceiptStates[doc.id]
+                            val next = nextReceiptStates[doc.id]
+                            if (old?.first == false && next?.first == true) {
+                                KhahishSoundEffects.play(context, KhahishSoundEffects.MESSAGE_DELIVERED)
+                            }
+                            if (old?.second == false && next?.second == true) {
+                                KhahishSoundEffects.play(context, KhahishSoundEffects.MESSAGE_READ)
+                            }
+                        }
+                    }
+                }
+                messageReceiptStates = nextReceiptStates
+                receiptSnapshotInitialized = true
                 messages = snapshot.documents.map { doc ->
                     MessageItem(
                         id = doc.id,
