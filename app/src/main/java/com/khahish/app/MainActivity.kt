@@ -3034,6 +3034,8 @@ fun ConversationScreen(
     var chatBubbleColorHex by remember(chat.id) { mutableStateOf("#18A889") }
     var chatWallpaperColorHex by remember(chat.id) { mutableStateOf("#F4F8F7") }
     var chatWallpaperImageUrl by remember(chat.id) { mutableStateOf("") }
+    var chatFontScale by remember(chat.id) { mutableFloatStateOf(1f) }
+    var showChatFontDialog by remember { mutableStateOf(false) }
 
     val chatSettingsRef = remember(currentUserId, chat.id) {
         db.collection("users").document(currentUserId)
@@ -3054,6 +3056,7 @@ fun ConversationScreen(
             chatBubbleColorHex = snapshot?.getString("bubbleColor") ?: "#18A889"
             chatWallpaperColorHex = snapshot?.getString("wallpaperColor") ?: "#F4F8F7"
             chatWallpaperImageUrl = snapshot?.getString("wallpaperImageUrl").orEmpty()
+            chatFontScale = (snapshot?.getDouble("fontScale")?.toFloat() ?: 1f).coerceIn(0.8f, 1.6f)
         }
         onDispose { settingsRegistration.remove() }
     }
@@ -3867,6 +3870,11 @@ fun ConversationScreen(
                             onClick = { chatMenuExpanded = false; showDisappearingOptions = true }
                         )
                         DropdownMenuItem(
+                            text = { Text("Chat font size") },
+                            leadingIcon = { Icon(Icons.Default.TextFields, null) },
+                            onClick = { chatMenuExpanded = false; showChatFontDialog = true }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Chat Theme") },
                             leadingIcon = { Icon(Icons.Default.Palette, null) },
                             onClick = { chatMenuExpanded = false; showChatThemeDialog = true }
@@ -3883,7 +3891,36 @@ fun ConversationScreen(
             }
         }
 
-        if (chatSearchVisible) {
+        if (showChatFontDialog) {
+        AlertDialog(
+            onDismissRequest = { showChatFontDialog = false },
+            title = { Text("Chat font size") },
+            text = {
+                Column {
+                    Text("Adjust message text for this chat only.")
+                    Text("${(chatFontScale * 100).toInt()}%", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Slider(
+                        value = chatFontScale,
+                        onValueChange = { chatFontScale = it },
+                        valueRange = 0.8f..1.6f,
+                        steps = 7
+                    )
+                    Text("Preview: This is how your messages will look.", fontSize = (14f * chatFontScale).sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    saveChatSetting("fontScale", chatFontScale.toDouble())
+                    showChatFontDialog = false
+                }) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChatFontDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (chatSearchVisible) {
             Row(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -4215,7 +4252,7 @@ fun ConversationScreen(
                                     Spacer(Modifier.width(7.dp))
                                     Text("Shared contact", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                                 }
-                                Text(msg.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                                Text(msg.text, color = MaterialTheme.colorScheme.onSurface, fontSize = (13f * chatFontScale).sp, modifier = Modifier.padding(top = 6.dp))
                             }
                         }
 
