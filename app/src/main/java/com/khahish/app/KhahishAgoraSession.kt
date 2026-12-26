@@ -25,7 +25,8 @@ class KhahishAgoraSession(
     private val onRemoteUserJoined: (Int) -> Unit,
     private val onRemoteUserLeft: (Int) -> Unit,
     private val onFailure: (String) -> Unit,
-    private val onTokenRenewalFailure: (String) -> Unit = onFailure
+    private val onTokenRenewalFailure: (String) -> Unit = onFailure,
+    private val onNetworkTroubleChanged: (Boolean) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -46,6 +47,17 @@ class KhahishAgoraSession(
 
         override fun onUserOffline(uid: Int, reason: Int) {
             onRemoteUserLeft(uid)
+        }
+
+        override fun onNetworkQuality(uid: Int, txQuality: Int, rxQuality: Int) {
+            // Agora quality values 4–6 indicate bad, very bad, or down.
+            val troubled = txQuality >= 4 || rxQuality >= 4
+            onNetworkTroubleChanged(troubled)
+        }
+
+        override fun onConnectionStateChanged(state: Int, reason: Int) {
+            // 2 = CONNECTING, 4 = RECONNECTING in Agora RTC 4.x.
+            onNetworkTroubleChanged(state == 2 || state == 4)
         }
 
         override fun onError(err: Int) {
@@ -140,6 +152,13 @@ class KhahishAgoraSession(
 
     fun setMicrophoneMuted(muted: Boolean) {
         engine?.muteLocalAudioStream(muted)
+    }
+
+    /** Local hold: pause both directions of audio without leaving the Agora channel. */
+    fun setOnHold(held: Boolean) {
+        if (released) return
+        engine?.muteLocalAudioStream(held)
+        engine?.muteAllRemoteAudioStreams(held)
     }
 
     fun setCameraEnabled(enabled: Boolean) {
