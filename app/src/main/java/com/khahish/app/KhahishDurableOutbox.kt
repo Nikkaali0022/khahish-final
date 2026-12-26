@@ -174,6 +174,7 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                 val db = FirebaseFirestore.getInstance()
                 if (item.outboxType == "story") {
                     publishOfflineStory(db, item, remote)
+                    KhahishSoundEffects.play(applicationContext, KhahishSoundEffects.UPLOAD_COMPLETE)
                     dao.delete(item.id)
                     if (file.exists()) file.delete()
                     continue
@@ -202,6 +203,7 @@ class KhahishOutboxWorker(context: Context, params: WorkerParameters) : Coroutin
                     "lastMessageAt" to item.createdAt,
                     "updatedAt" to item.createdAt
                 )))
+                KhahishSoundEffects.play(applicationContext, KhahishSoundEffects.UPLOAD_COMPLETE)
                 dao.delete(item.id)
                 if (file.exists()) file.delete()
                 activeItemId = null
