@@ -984,30 +984,40 @@ fun KhahishApp() {
                             }
                         }
                     ) { padding ->
-                        val tabPagerState = rememberPagerState(
-                            initialPage = tabOrder.indexOf(tab).coerceAtLeast(0),
-                            pageCount = { tabOrder.size }
-                        )
-                        LaunchedEffect(tab, animationsEnabled, slideTransitionsEnabled) {
-                            val targetPage = tabOrder.indexOf(tab).coerceAtLeast(0)
-                            if (tabPagerState.currentPage != targetPage) {
-                                if (animationsEnabled && slideTransitionsEnabled) {
-                                    tabPagerState.animateScrollToPage(targetPage)
-                                } else {
-                                    tabPagerState.scrollToPage(targetPage)
+                        AnimatedContent(
+                            targetState = tab,
+                            modifier = Modifier.pointerInput(tab) {
+                                var dragDistance = 0f
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { _, amount -> dragDistance += amount },
+                                    onDragEnd = {
+                                        if (abs(dragDistance) > 80f) {
+                                            val currentIndex = tabOrder.indexOf(tab)
+                                            val nextIndex = if (dragDistance < 0f) currentIndex + 1 else currentIndex - 1
+                                            if (nextIndex in tabOrder.indices) tab = tabOrder[nextIndex]
+                                        }
+                                        dragDistance = 0f
+                                    },
+                                    onDragCancel = { dragDistance = 0f }
+                                )
+                            },
+                            transitionSpec = {
+                                when {
+                                    animationsEnabled && slideTransitionsEnabled -> {
+                                        val movingForward = tabOrder.indexOf(targetState) > tabOrder.indexOf(initialState)
+                                        (slideInHorizontally(animationSpec = tween(durationMillis = 160)) { width -> if (movingForward) width / 3 else -width / 3 } +
+                                            fadeIn(animationSpec = tween(durationMillis = 130))) togetherWith
+                                            (slideOutHorizontally(animationSpec = tween(durationMillis = 140)) { width -> if (movingForward) -width / 3 else width / 3 } +
+                                                fadeOut(animationSpec = tween(durationMillis = 110)))
+                                    }
+                                    animationsEnabled -> fadeIn(animationSpec = tween(durationMillis = 130)) togetherWith
+                                        fadeOut(animationSpec = tween(durationMillis = 110))
+                                    else -> EnterTransition.None togetherWith ExitTransition.None
                                 }
-                            }
-                        }
-                        LaunchedEffect(tabPagerState.currentPage) {
-                            val visibleTab = tabOrder[tabPagerState.currentPage]
-                            if (tab != visibleTab) tab = visibleTab
-                        }
-                        HorizontalPager(
-                            state = tabPagerState,
-                            modifier = Modifier.fillMaxSize(),
-                            key = { page -> tabOrder[page] }
-                        ) { page ->
-                            when (tabOrder[page]) {
+                            },
+                            label = "main_tab_transition"
+                        ) { selectedTab ->
+                            when (selectedTab) {
                                 "Chats" -> ChatList(
                                     modifier = Modifier.padding(padding),
                                     currentUid = user.uid,
