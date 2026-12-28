@@ -472,6 +472,30 @@ fun KhahishApp() {
     val tabHaptic = LocalHapticFeedback.current
     var showNotifications by remember { mutableStateOf(false) }
     val tabOrder = listOf("Chats", "Contacts", "Updates", "Calls", "Settings")
+    val tabPagerState = rememberPagerState(initialPage = 0, pageCount = { tabOrder.size })
+
+    // Keep toolbar and bottom navigation synchronized with the page that the user settles on.
+    LaunchedEffect(tabPagerState) {
+        snapshotFlow { tabPagerState.settledPage }.collect { page ->
+            val settledTab = tabOrder.getOrNull(page) ?: return@collect
+            if (tab != settledTab) {
+                tab = settledTab
+                if (KhahishAlertSettings.uiHapticsEnabled(appContext)) {
+                    tabHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+        }
+    }
+
+    // Programmatic navigation (bottom bar, notifications, incoming calls, Back) uses the same pager.
+    LaunchedEffect(tab) {
+        val targetPage = tabOrder.indexOf(tab)
+        if (targetPage >= 0 && !tabPagerState.isScrollInProgress &&
+            tabPagerState.currentPage != targetPage
+        ) {
+            tabPagerState.animateScrollToPage(targetPage)
+        }
+    }
     var selectedChat by remember { mutableStateOf<Chat?>(null) }
     var profileTargetUid by remember { mutableStateOf("") }
     fun openChatWithLockCheck(chat: Chat) { selectedChat = chat }
@@ -984,46 +1008,17 @@ fun KhahishApp() {
                             }
                         }
                     ) { padding ->
-                        AnimatedContent(
-                            targetState = tab,
-                            modifier = Modifier.pointerInput(tab) {
-                                var dragDistance = 0f
-                                detectHorizontalDragGestures(
-                                    onHorizontalDrag = { _, amount -> dragDistance += amount },
-                                    onDragEnd = {
-                                        if (abs(dragDistance) > 80f) {
-                                            val currentIndex = tabOrder.indexOf(tab)
-                                            val nextIndex = if (dragDistance < 0f) currentIndex + 1 else currentIndex - 1
-                                            if (nextIndex in tabOrder.indices) tab = tabOrder[nextIndex]
-                                        }
-                                        dragDistance = 0f
-                                    },
-                                    onDragCancel = { dragDistance = 0f }
-                                )
-                            },
-                            transitionSpec = {
-                                when {
-                                    animationsEnabled && slideTransitionsEnabled -> {
-                                        val movingForward = tabOrder.indexOf(targetState) > tabOrder.indexOf(initialState)
-                                        (slideInHorizontally(animationSpec = tween(durationMillis = 160)) { width -> if (movingForward) width / 3 else -width / 3 } +
-                                            fadeIn(animationSpec = tween(durationMillis = 130))) togetherWith
-                                            (slideOutHorizontally(animationSpec = tween(durationMillis = 140)) { width -> if (movingForward) -width / 3 else width / 3 } +
-                                                fadeOut(animationSpec = tween(durationMillis = 110)))
-                                    }
-                                    animationsEnabled -> fadeIn(animationSpec = tween(durationMillis = 130)) togetherWith
-                                        fadeOut(animationSpec = tween(durationMillis = 110))
-                                    else -> EnterTransition.None togetherWith ExitTransition.None
-                                }
-                            },
-                            label = "main_tab_transition"
-                        ) { selectedTab ->
-                            when (selectedTab) {
+                        HorizontalPager(
+                            state = tabPagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            key = { page -> tabOrder[page] }
+                        ) { page ->
+                            when (tabOrder[page]) {
                                 "Chats" -> ChatList(
                                     modifier = Modifier.padding(padding),
                                     currentUid = user.uid,
                                     onOpen = { openChatWithLockCheck(it) },
-                                    onViewProfile = { profileTargetUid = it },
-
+                                    onViewProfile = { profileTargetUid = it }
                                 )
 
                                 "Contacts" -> KhahishContactsScreen(
