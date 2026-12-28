@@ -153,7 +153,13 @@ class KhahishCallRepository(
             val incoming = snapshot?.documents
                 ?.map(KhahishCall::from)
                 ?.filter {
-                    uid in it.pendingUids && (it.status == "ringing" || it.status == "accepted")
+                    // Ignore abandoned invitations left behind by a force-stopped caller.
+                    // Unanswered calls are treated as missed after 45 seconds in the call UI.
+                    val isPendingForUser = uid in it.pendingUids
+                    val isActiveInvitation = it.status == "ringing" || it.status == "accepted"
+                    val isFresh = it.createdAt > 0L &&
+                        System.currentTimeMillis() - it.createdAt <= 60_000L
+                    isPendingForUser && isActiveInvitation && isFresh
                 }
                 ?.maxByOrNull { it.createdAt }
             onIncoming(incoming)
