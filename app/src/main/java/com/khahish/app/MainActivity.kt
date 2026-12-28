@@ -3231,7 +3231,11 @@ fun ConversationScreen(
 
     var pendingMediaMessages by remember(chat.id) { mutableStateOf(emptyList<MessageItem>()) }
     val displayedMessages = remember(messages, pendingMediaMessages, chatSearchQuery) {
-        val allMessages = (messages + pendingMediaMessages).sortedBy { it.timestamp }
+        // A media item briefly exists in Firestore and the local outbox at the same time.
+        // Prefer the Firestore copy so LazyColumn never receives duplicate message keys.
+        val allMessages = (messages + pendingMediaMessages)
+            .distinctBy { it.id }
+            .sortedBy { it.timestamp }
         val query = chatSearchQuery.trim()
         if (query.isBlank()) allMessages else allMessages.filter { message ->
             message.text.contains(query, ignoreCase = true) ||
