@@ -2064,6 +2064,8 @@ fun ChatList(
     var requestsTab by remember { mutableStateOf("Received") }
     var unreadCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
+    var chatLoadError by remember { mutableStateOf("") }
+    var chatListenerAttempt by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var chatFilter by remember { mutableStateOf("All") }
     // Persist last-known peer profile fields; blank cache snapshots must not flash defaults.
@@ -2090,20 +2092,37 @@ fun ChatList(
     var hasMoreMessageSearchPages by remember { mutableStateOf(false) }
     var isLoadingMoreMessageSearch by remember { mutableStateOf(false) }
 
-    DisposableEffect(currentUid) {
+    DisposableEffect(currentUid, chatListenerAttempt) {
         var active = true
         loading = true
-        val registration = db.collection("chats")
-            .whereArrayContains("members", currentUid)
-            .addSnapshotListener { snapshot, error ->
-                if (!active) return@addSnapshotListener
-                if (error != null) {
-                    loading = false
-                    chats = emptyList()
-                    showToast(context, "Could not load conversations: ${error.message}")
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
+        chatLoadError = ""
+        val timeoutHandler = Handler(Looper.getMainLooper())
+        val timeoutTask = Runnable {
+            if (active && loading) {
+                loading = false
+                chatLoadError = "Chats are taking too long to load. Check your internet connection and retry."
+            }
+        }
+        timeoutHandler.postDelayed(timeoutTask, 15000L)
+        val registration = try {
+            db.collection("chats")
+                .whereArrayContains("members", currentUid)
+                .addSnapshotListener { snapshot, error ->
+                    if (!active) return@addSnapshotListener
+                    if (error != null) {
+                        loading = false
+                        chats = emptyList()
+                        chatLoadError = error.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Unable to load conversations. Please retry."
+                        timeoutHandler.removeCallbacks(timeoutTask)
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null) {
+                        loading = false
+                        chatLoadError = "No response received from chats. Please retry."
+                        timeoutHandler.removeCallbacks(timeoutTask)
+                        return@addSnapshotListener
+                    }
                     val docs = snapshot.documents
                     chats = docs.mapNotNull { doc ->
                         val memberUids = (doc.get("members") as? List<*>)
@@ -2128,12 +2147,19 @@ fun ChatList(
                     }.sortedByDescending { chat ->
                         docs.firstOrNull { it.id == chat.id }?.getLong("lastMessageAt") ?: 0L
                     }
+                    chatLoadError = ""
                     loading = false
+                    timeoutHandler.removeCallbacks(timeoutTask)
                 }
-            }
+        } catch (e: Exception) {
+            loading = false
+            chatLoadError = e.localizedMessage ?: "Unable to start chats listener. Please retry."
+            null
+        }
         onDispose {
             active = false
-            registration.remove()
+            timeoutHandler.removeCallbacks(timeoutTask)
+            registration?.remove()
         }
     }
 
@@ -2518,7 +2544,30 @@ fun ChatList(
                 Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = Green)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Green)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Loading conversations…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                }
+            }
+
+            chatLoadError.isNotBlank() -> Box(
+                Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.ChatBubbleOutline, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(42.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text("Chats couldn't load", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(chatLoadError, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = { chatListenerAttempt++ }, colors = ButtonDefaults.buttonColors(containerColor = Green)) {
+                        Icon(Icons.Default.Refresh, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Retry")
+                    }
+                }
             }
 
             filtered.isEmpty() && incomingRequests.isEmpty() && messageSearchResults.isEmpty() && !isSearchingMessages -> Box(
